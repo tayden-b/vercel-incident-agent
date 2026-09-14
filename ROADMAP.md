@@ -14,9 +14,8 @@ the goal now is live data and measured accuracy, not more features.
 
 ## Next up
 
-- [ ] Eval harness: score each scenario run against its held-out ground truth
-      (diagnosis verdicts + chosen action kind), so prompt/model changes are
-      measurable instead of vibes.
+- [ ] Run the eval harness with a live key (`EVAL_REPS=5 npm run eval`) and
+      replace the placeholder scorecard in the README with real numbers.
 - [ ] Screenshots (or a short GIF) of the war room mid-investigation in the
       README — this project demos visually or not at all.
 
@@ -30,6 +29,15 @@ the goal now is live data and measured accuracy, not more features.
 
 ## Done
 
+- [x] Eval harness (2026-09-13). Ground truth on every scenario grew from
+      root cause + action kind to concept keywords, forbidden action kinds,
+      expected remediation, and whether escalation is warranted. Fourth
+      scenario `deploy-coincidence` is a trap: a fresh deploy touched the
+      failing route but the errors predate it and Stripe is down.
+      `scripts/eval.ts` runs the pipeline per scenario, scores with the pure
+      scorers in `src/lib/eval/score.ts` (vitest-covered), prints a scorecard,
+      writes `evals/results.json`, and logs to Braintrust when
+      `BRAINTRUST_API_KEY` is set. Runs offline and exits 0 without a key.
 - [x] Rebuilt as a multi-agent pipeline (2026-08-19). Triage scopes the
       incident and produces distinct hypotheses; one diagnosis agent per
       hypothesis runs concurrently over read-only tools; a resolution agent
