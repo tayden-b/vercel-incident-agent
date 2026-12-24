@@ -13,6 +13,7 @@ export type Progress = {
   investigated?: boolean;    // the current attempt has its diagnosis
   checked?: boolean;         // the current fix passed the project's checks
   ship?: "started";
+  liveBefore?: string;       // what was live just before the fix shipped
   shipped?: string;          // the deployment our fix became
   shipSentAt?: string;
   shippedAt?: string;        // when we saw it was live

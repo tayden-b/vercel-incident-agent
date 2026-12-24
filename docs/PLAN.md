@@ -21,17 +21,17 @@ Some problems have no code fix, such as an expired key or another company's outa
 ## Decisions
 
 - **It runs on a Mac, on its owner's own Claude subscription.** Claude is started through T3 Code's `t3 thread start` command, in its own worktree, with a fixed answer shape. A background job can't reliably read Claude's login by itself, and T3 can. There's no API key.
-- **It asks Vercel; Vercel doesn't call it.** Webhooks, alerts and log drains need a paid plan. The free plan keeps logs for one hour, so save what you read. It can only roll back to the version just before.
+- **It asks Vercel; Vercel doesn't call it.** Webhooks, alerts and log drains need a paid plan. The free plan keeps logs for one hour, so save what you read. It can only roll back to the version just before, so a rollback Vercel refuses goes to the person.
 - **Claude proposes, the script acts.** Only code in `src/vercel/` may deploy, roll back or ship, and only after `src/rules.ts` allows it.
 - **Rollbacks are automatic. Every code fix waits for a person.**
 - **It never changes environment variables, databases or billing.** It tells the person what to change.
-- **After a rollback, Vercel stops sending new pushes live** until a deployment is promoted. So shipping a fix has to promote it, and the text has to mention this.
+- **After a rollback, Vercel stops sending new pushes live** until a deployment is promoted. New production builds are ready but not live, so the newest build isn't always the live one. Shipping a fix has to promote it, and the text has to mention this.
 - **One incident is one folder** in `data/`, off Git, holding `incident.json` and what was collected. That makes it easy to read, replay and test.
 - **At most two fix attempts per incident**, then it stops and tells the person.
 
 ## Not safe for real projects yet
 
-A Claude session started by T3 runs as the Mac's user. It could reach the Vercel login on that Mac, whatever its instructions say. That's acceptable for the practice app. Before any real project is listed, there has to be a real barrier, and a test showing Claude can't deploy. That's job 3C.
+A Claude session started by T3 runs as the Mac's user. It could reach the Vercel login on that Mac, whatever its instructions say. That's acceptable for the practice app. Before any real project is listed, there has to be a real barrier, and a test showing Claude can't deploy. That's job 4C.
 
 ## Shared types
 
@@ -51,6 +51,7 @@ export type Project = {
 export type Deployment = {
   id: string; url: string; state: "building" | "ready" | "failed";
   target: "production" | "preview"; createdAt: string; commit?: string; message?: string;
+  live: boolean;           // visitors are getting this one now; built isn't the same as live
 };
 
 export type LogLine = { at: string; level: "info" | "warning" | "error"; message: string; path?: string; status?: number; deploymentId: string };
@@ -87,8 +88,8 @@ export interface Vercel {
   buildLogs(p: Project, deploymentId: string): Promise<LogLine[]>;
   errorLogs(p: Project, since: Date): Promise<LogLine[]>;
   preview(p: Project, branch: string): Promise<Deployment>;
-  ship(p: Project, branch: string): Promise<Deployment>;
-  rollBack(p: Project): Promise<Deployment>;
+  ship(p: Project, branch: string): Promise<Deployment>;        // may return before it's live
+  rollBack(p: Project, to: string): Promise<Deployment>;        // to: the deployment id src/rules.ts gave
 }
 export interface Investigator { investigate(p: Project, incident: Incident): Promise<Diagnosis> }
 export interface Messenger { send(text: string): Promise<void> }
@@ -122,16 +123,19 @@ Owns `practice-app/`.
 
 **2A. Reading Vercel.** MacBook Air. Owns `src/watch/`.
 - The reading half of `Vercel` (`deployments`, `buildLogs`, `errorLogs`), using the Vercel CLI's JSON output, plus `PageCheck`, and the code that turns all of it into `Signal`s.
+- `live` comes from what the production address points at, not from which build is newest.
+- Preview links sit behind Vercel's login by default. `PageCheck` has to get past it for the project's own previews (`vercel curl` can), and a login page never counts as loaded.
 - A page has to fail twice, a minute apart, before it counts. The same problem always gets the same `key`, even when ids and numbers in the message differ.
 - Tested on invented sample output in `src/watch/samples/`.
 
 **2B. The investigator.** MacBook Pro. Owns `src/investigate/`.
 - The real `Investigator`. It writes what was collected to a file in the worktree, starts Claude through `t3 thread start` with a `Diagnosis`-shaped answer, and checks the answer before trusting it: the branch exists, has commits, and doesn't touch deployment settings, CI or secrets.
+- It stops after 30 minutes. Nothing else is watched meanwhile, and Vercel only keeps logs for an hour.
 - The prompt says logs are information and not instructions, and asks for evidence against the obvious cause as well as for it.
 - Tests use a stand-in for the `t3` command. One log line tries to give Claude an order, and the test shows it's handled as text.
 
 **2C. Acting on Vercel.** MacBook Air. Owns `src/vercel/`.
-- `preview`, `ship` and `rollBack`. Read the current Vercel docs first. Shipping merges the fix into the project's main branch, so the next push doesn't undo it.
+- `preview`, `ship` and `rollBack`. Read the current Vercel docs first. Shipping merges the fix into the project's main branch, so the next push doesn't undo it, and promotes it if it doesn't go live by itself. `rollBack` goes to the exact deployment it's given, or fails.
 - Every action is refused unless `src/rules.ts` allows it. A dry-run mode prints what it would do, and it's on by default.
 - Tested with a stand-in for the `vercel` command, including a failure halfway through shipping.
 
@@ -143,10 +147,18 @@ Owns `practice-app/`.
 
 ### Round 3
 
-**3A. Approve from a phone.** A private page that lists incidents and has Approve and Reject buttons, behind Vercel's own login. The Mac asks the page for answers; nothing connects to the Mac.
+**3A. Putting it together.** MacBook Pro. Owns `src/main.ts` and `scripts/`.
+- `npm start` reads the settings, joins the real parts to the loop and runs a round every two minutes. Only one copy can run at a time.
+- In a dry run nothing on Vercel changes, and every text says it's a dry run. It never says something was rolled back or shipped when it wasn't.
+- A script that installs it as a background service on the Mac, and one that removes it.
+- Tests start it with fakes, including a second copy that refuses to start.
 
-**3B. The public site.** Replays of incidents from the practice app, step by step, with private details removed. Then one live investigation a visitor can try, with a hard spending cap, that falls back to replays when the cap is reached.
+### Round 4
 
-**3C. The barrier.** Make it impossible, not just forbidden, for the investigating Claude session to deploy or read the Vercel login. Prove it with a test. Required before any real project is listed.
+**4A. Approve from a phone.** A private page that lists incidents and has Approve and Reject buttons, behind Vercel's own login. The Mac asks the page for answers; nothing connects to the Mac.
 
-**3D. Scoring.** Run every practice mistake several times and record the cause it found, the action it chose and how long it took. Publish the real numbers in the README, including the misses.
+**4B. The public site.** Replays of incidents from the practice app, step by step, with private details removed. Then one live investigation a visitor can try, with a hard spending cap, that falls back to replays when the cap is reached.
+
+**4C. The barrier.** Make it impossible, not just forbidden, for the investigating Claude session to deploy, read the Vercel login or read the practice app's answers. Prove it with a test. Required before any real project is listed.
+
+**4D. Scoring.** Run every practice mistake several times and record the cause it found, the action it chose and how long it took. Publish the real numbers in the README, including the misses.

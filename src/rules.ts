@@ -11,6 +11,7 @@ export const QUIET_MINUTES = 30;      // silent this long, a repeat counts as ne
 const ONE_RELEASE_MINUTES = 15;
 
 export type Answer = { ok: boolean; reason: string };
+export type RollBackAnswer = Answer & { to?: string }; // the deployment to go back to
 const yes = (reason: string): Answer => ({ ok: true, reason });
 const no = (reason: string): Answer => ({ ok: false, reason });
 
@@ -18,9 +19,9 @@ export function minutesBetween(from: string, to: Date): number {
   return (to.getTime() - Date.parse(from)) / 60_000;
 }
 
-// The production deployment people are getting, going by a newest-first list.
-function readyInProduction(deployments: Deployment[]): Deployment[] {
-  return deployments.filter((d) => d.target === "production" && d.state === "ready");
+// What visitors get now. After a rollback that isn't the newest build.
+export function liveNow(deployments: Deployment[]): Deployment | undefined {
+  return deployments.find((d) => d.live);
 }
 
 // Two cases only: a new release is broken, or our own fix didn't work.
@@ -31,27 +32,36 @@ export function mayRollBack(
   deployments: Deployment[],
   incidents: StoredIncident[],
   now: Date,
-): Answer {
-  const [live, before] = readyInProduction(deployments);
+): RollBackAnswer {
+  const live = liveNow(deployments);
   if (!live) return no("nothing is live");
-  if (!before) return no("there's no earlier version to go back to");
 
   const mine = incidents.filter((i) => i.project === project);
 
-  const failedFix = mine.some(
+  const failedFix = mine.find(
     (i) => i.state === "watching" && i.progress.stillBroken && i.progress.shipped === live.id,
   );
-  if (failedFix) return yes("our fix is live and the problem is still there");
+  if (failedFix) {
+    // The build just before ours may be the bad release, so go back to what was live.
+    const to = failedFix.progress.liveBefore;
+    return to ? { ...yes("our fix is live and the problem is still there"), to }
+              : no("I don't know what was live before the fix");
+  }
+
+  const before = deployments.find(
+    (d) => d.target === "production" && d.state === "ready" && d.createdAt < live.createdAt,
+  );
+  if (!before) return no("there's no earlier version to go back to");
 
   const alreadyDone = mine.some((i) => i.progress.rolledBackFrom === live.id && i.progress.rollback === "done");
   if (alreadyDone) return no("this release was already rolled back");
   if (minutesBetween(live.createdAt, now) > NEW_DEPLOY_MINUTES) return no("the live version isn't new");
-  if (mine.some((i) => i.signal.deploymentId === before.id)) return no("the earlier version had problems too");
+  if (mine.some((i) => [i.signal.deploymentId, i.progress.rolledBackFrom].includes(before.id))) return no("the earlier version had problems too");
 
   const blamesLive = mine.some(
     (i) => i.state === "investigating" && startedWith(i.signal, live),
   );
-  return blamesLive ? yes("the new release is broken and the one before was healthy")
+  return blamesLive ? { ...yes("the new release is broken and the one before was healthy"), to: before.id }
                     : no("the problem didn't start with the new release");
 }
 

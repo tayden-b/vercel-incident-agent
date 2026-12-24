@@ -26,7 +26,7 @@ export const fakeProject: Project = {
 };
 
 export function fakeDeployment(id: string, createdAt: string, extra: Partial<Deployment> = {}): Deployment {
-  return { id, url: `https://${id}.example`, state: "ready", target: "production", createdAt, ...extra };
+  return { id, url: `https://${id}.example`, state: "ready", target: "production", createdAt, live: false, ...extra };
 }
 
 export class FakeVercel implements Vercel {
@@ -34,6 +34,7 @@ export class FakeVercel implements Vercel {
   calls: string[] = [];             // only the calls that change something
   previewState: Deployment["state"] = "ready";
   shipState: Deployment["state"] = "ready";
+  goesLive = true;                   // false: a shipped build is ready but waits to be promoted
   failOn?: "preview" | "ship" | "rollBack";
   #count = 0;
   #clock: Clock;
@@ -59,11 +60,16 @@ export class FakeVercel implements Vercel {
     this.#change("ship", `ship ${branch}`);
     const shipped = this.#new("production", this.shipState);
     this.list.unshift(shipped);
-    return shipped;
+    if (shipped.state === "ready" && this.goesLive) this.makeLive(shipped.id);
+    return structuredClone(shipped);
   }
-  async rollBack(): Promise<Deployment> {
-    this.#change("rollBack", "rollBack");
-    return this.list.filter((d) => d.target === "production" && d.state === "ready")[1]!;
+  async rollBack(_p: Project, to: string): Promise<Deployment> {
+    this.#change("rollBack", `rollBack ${to}`);
+    return structuredClone(this.makeLive(to));
+  }
+  makeLive(id: string): Deployment {
+    for (const d of this.list) d.live = d.id === id;
+    return this.list.find((d) => d.live)!;
   }
 
   #change(kind: FakeVercel["failOn"], call: string): void {

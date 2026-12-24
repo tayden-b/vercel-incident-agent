@@ -11,6 +11,7 @@ export type Project = {
 export type Deployment = {
   id: string; url: string; state: "building" | "ready" | "failed";
   target: "production" | "preview"; createdAt: string; commit?: string; message?: string;
+  live: boolean;           // visitors are getting this one now; built isn't the same as live
 };
 
 export type LogLine = { at: string; level: "info" | "warning" | "error"; message: string; path?: string; status?: number; deploymentId: string };
@@ -47,8 +48,8 @@ export interface Vercel {
   buildLogs(p: Project, deploymentId: string): Promise<LogLine[]>;
   errorLogs(p: Project, since: Date): Promise<LogLine[]>;
   preview(p: Project, branch: string): Promise<Deployment>;
-  ship(p: Project, branch: string): Promise<Deployment>;
-  rollBack(p: Project): Promise<Deployment>;
+  ship(p: Project, branch: string): Promise<Deployment>;        // may return before it's live
+  rollBack(p: Project, to: string): Promise<Deployment>;        // to: the deployment id src/rules.ts gave
 }
 export interface Investigator { investigate(p: Project, incident: Incident): Promise<Diagnosis> }
 export interface Messenger { send(text: string): Promise<void> }

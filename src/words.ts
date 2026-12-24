@@ -1,5 +1,6 @@
 // Plain default wording for each kind of text. The real messaging can pass the
 // loop its own version.
+import { WATCH_MINUTES } from "./rules.ts";
 import type { Incident } from "./types.ts";
 
 export type TextKind = "rolled_back" | "fix_ready" | "needs_person" | "shipped" | "failed";
@@ -17,7 +18,7 @@ export const plainWords: Words = (kind, incident, note) => {
     case "needs_person":
       return `${project}: needs you. ${diagnosis?.cause ?? signal.summary} ${diagnosis?.forPerson ?? note ?? ""}`.trim();
     case "shipped":
-      return `${project}: the fix is live and healthy.`;
+      return `${project}: the fix is live, and the problem hasn't come back in ${WATCH_MINUTES} minutes.`;
     case "failed":
       return `${project}: that didn't work. ${note ?? ""} (${id})`;
   }

@@ -37,7 +37,7 @@ class CrashingStore extends Store {
 function world(newReleaseAge = 5) {
   const clock = new Clock();
   const vercel = new FakeVercel(clock);
-  vercel.list = [fakeDeployment("new", clock.ago(newReleaseAge)), fakeDeployment("old", clock.ago(600))];
+  vercel.list = [fakeDeployment("new", clock.ago(newReleaseAge), { live: true }), fakeDeployment("old", clock.ago(600))];
   const folder = mkdtempSync(join(tmpdir(), "incident-test-"));
   folders.push(folder);
   const fakes = {
@@ -92,7 +92,7 @@ test("a bad release is rolled back, fixed, approved, shipped and watched", async
   assert.equal(incident.rolledBackTo, "old");
   assert.equal(incident.previewUrl, "https://preview-1.example");
   assert.deepEqual(w.pages.loaded, ["https://preview-1.example/", "https://preview-1.example/api/health"]);
-  assert.deepEqual(w.vercel.calls, ["rollBack", "preview fix/setting"]);
+  assert.deepEqual(w.vercel.calls, ["rollBack old", "preview fix/setting"]);
   assert.match(w.messenger.sent[0]!, /rolled back.*won't go live/);
   assert.match(w.messenger.sent[1]!, /fix ready.*npm run approve/);
 
@@ -110,16 +110,16 @@ test("a bad release is rolled back, fixed, approved, shipped and watched", async
   incident = w.only();
   assert.equal(incident.state, "resolved");
   assert.equal(w.vercel.calls.at(-1), "ship fix/setting");
-  assert.match(w.messenger.sent.at(-1)!, /healthy/);
+  assert.match(w.messenger.sent.at(-1)!, /hasn't come back/);
 });
 
 test("the rules still say yes at the moment production is changed", async () => {
   const w = world();
   const answers: boolean[] = [];
   const rollBack = w.vercel.rollBack.bind(w.vercel);
-  w.vercel.rollBack = async () => {
+  w.vercel.rollBack = async (p, to) => {
     answers.push(mayRollBack("shop", w.vercel.list, w.store.list(), w.clock.now()).ok);
-    return rollBack();
+    return rollBack(p, to);
   };
   const ship = w.vercel.ship.bind(w.vercel);
   w.vercel.ship = async (p, branch) => {
@@ -135,6 +135,7 @@ test("the rules still say yes at the moment production is changed", async () => 
 test("a failed build is fixed without rolling anything back", async () => {
   const w = world();
   w.vercel.list[0]!.state = "failed";
+  w.vercel.makeLive("old");
   w.watch.signals = [w.signal({ kind: "deploy_failed", key: "build", summary: "The build failed" })];
   await w.run();
 
@@ -152,6 +153,23 @@ test("an old release, or errors that started before it, aren't rolled back", asy
   }
 });
 
+test("a fix that doesn't work goes back to what was live before it, not to the bad release", async () => {
+  const w = world();
+  await approveAndShip(w);
+  w.watch.signals = [w.signal({ deploymentId: w.only().progress.shipped })];
+  await w.run();
+  assert.deepEqual(w.vercel.calls.filter((c) => c.startsWith("rollBack")), ["rollBack old", "rollBack old"]);
+  assert.equal(w.vercel.list.find((d) => d.live)!.id, "old");
+});
+
+test("a newer build that isn't live isn't blamed or rolled back", async () => {
+  const w = world();
+  w.vercel.makeLive("old");
+  w.watch.signals = [w.signal({ kind: "page_down", deploymentId: undefined })];
+  await w.run();
+  assert.deepEqual(w.vercel.calls, ["preview fix/setting"]);
+});
+
 test("a repeat of an open problem joins it", async () => {
   const w = world();
   const line = (message: string) => ({ at: w.clock.now().toISOString(), level: "error" as const, message, deploymentId: "new" });
@@ -167,7 +185,7 @@ test("a repeat of an open problem joins it", async () => {
   assert.equal(w.only().signal.logs.length, 2);
   assert.equal(w.investigator.calls, 1);
   assert.equal(w.messenger.sent.length, 2);
-  assert.equal(w.vercel.calls.filter((c) => c === "rollBack").length, 1);
+  assert.equal(w.vercel.calls.filter((c) => c.startsWith("rollBack")).length, 1);
 });
 
 test("a rejected fix is never shipped, and the problem doesn't reopen until it has been quiet", async () => {
@@ -220,7 +238,7 @@ describe("a fix that doesn't work", () => {
     await w.run();
     assert.equal(w.only().state, "waiting_for_approval");
     assert.equal(w.only().attempts, 2);
-    assert.equal(w.vercel.calls.filter((c) => c === "rollBack").length, 2);
+    assert.equal(w.vercel.calls.filter((c) => c.startsWith("rollBack")).length, 2);
     assert.ok(w.messenger.sent.some((t) => /still there.*rolled it back.*once more/.test(t)));
 
     w.store.decide(w.only().id, "approve");
@@ -229,7 +247,7 @@ describe("a fix that doesn't work", () => {
     w.watch.signals = [w.signal()];
     await w.run();
     assert.equal(w.only().state, "needs_person");
-    assert.equal(w.vercel.calls.filter((c) => c === "rollBack").length, 3);
+    assert.equal(w.vercel.calls.filter((c) => c.startsWith("rollBack")).length, 3);
   });
 
   test("an old approval doesn't ship the next fix", async () => {
@@ -346,7 +364,14 @@ describe("a fix that takes a while to go live", () => {
     assert.equal(w.only().state, "watching");
 
     w.watch.signals = [];
+    // Built, but Vercel hasn't pointed the site at it yet.
     w.vercel.list[0]!.state = "ready";
+    w.clock.pass(11);
+    await w.run();
+    assert.equal(w.only().state, "watching");
+    assert.equal(w.only().progress.shippedAt, undefined);
+
+    w.vercel.makeLive(w.vercel.list[0]!.id);
     await w.run();
     w.clock.pass(9);
     await w.run();
@@ -355,7 +380,7 @@ describe("a fix that takes a while to go live", () => {
     w.clock.pass(2);
     await w.run();
     assert.equal(w.only().state, "resolved");
-    assert.equal(w.vercel.calls.filter((c) => c === "rollBack").length, 1);
+    assert.equal(w.vercel.calls.filter((c) => c.startsWith("rollBack")).length, 1);
   });
 
   test("and then fails to build gets another try", async () => {
@@ -476,7 +501,7 @@ describe("a restart in the middle of an incident", () => {
           w.store.keepThatSave = keepThatSave;
           await story(w, firstFixFails);
           const where = `stopped at save ${crashAt}, kept: ${keepThatSave}`;
-          for (const change of ["rollBack", "ship fix/setting"]) {
+          for (const change of ["rollBack old", "ship fix/setting"]) {
             assert.ok(count(w.vercel.calls, change) <= count(expected.vercel, change), `${where}: extra ${change}`);
           }
           assert.ok(["resolved", "needs_person"].includes(w.only().state), `${where}: left ${w.only().state}`);

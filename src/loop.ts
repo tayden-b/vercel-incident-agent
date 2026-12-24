@@ -2,7 +2,7 @@
 // the loop can be stopped at any point and carry on where it was.
 import { randomBytes } from "node:crypto";
 import {
-  belongsTo, DEPLOY_WAIT_MINUTES, isSafeBranch, MAX_ATTEMPTS, mayPreview, mayRollBack, mayShip, minutesBetween, WATCH_MINUTES,
+  belongsTo, DEPLOY_WAIT_MINUTES, isSafeBranch, liveNow, MAX_ATTEMPTS, mayPreview, mayRollBack, mayShip, minutesBetween, WATCH_MINUTES,
 } from "./rules.ts";
 import type { Store, StoredIncident } from "./store.ts";
 import type { Investigator, LogLine, Messenger, PageCheck, Project, Signal, Vercel } from "./types.ts";
@@ -156,21 +156,20 @@ async function limitDamage(deps: Deps, project: Project, incident: StoredInciden
 
   const deployments = await deps.vercel.deployments(project);
   const allowed = mayRollBack(project.name, deployments, deps.store.list(), clock(deps));
-  if (!allowed.ok) {
+  if (!allowed.ok || !allowed.to) {
     progress.rollback = "done";
     note(deps, incident, `No rollback: ${allowed.reason}.`);
     deps.store.save(incident);
     return;
   }
 
-  const live = deployments.find((d) => d.target === "production" && d.state === "ready")!;
   progress.rollback = "started";
-  progress.rolledBackFrom = live.id; // so no other incident rolls this release back
+  progress.rolledBackFrom = liveNow(deployments)!.id; // so no other incident rolls this release back
   note(deps, incident, `Rolling back: ${allowed.reason}.`);
   deps.store.save(incident);
 
   try {
-    const restored = await deps.vercel.rollBack(project);
+    const restored = await deps.vercel.rollBack(project, allowed.to);
     incident.rolledBackTo = restored.id;
     say(deps, incident, "rolled_back");
   } catch (error) {
@@ -292,6 +291,9 @@ async function ship(deps: Deps, project: Project, incident: StoredIncident): Pro
   const allowed = mayShip(incident, branch);
   if (!allowed.ok) return giveUp(deps, incident, `I didn't ship: ${allowed.reason}.`);
 
+  const before = liveNow(await deps.vercel.deployments(project));
+  if (before) incident.progress.liveBefore = before.id;
+  else delete incident.progress.liveBefore;
   incident.progress.ship = "started";
   note(deps, incident, "Shipping the fix.");
   deps.store.save(incident);
@@ -310,7 +312,7 @@ async function ship(deps: Deps, project: Project, incident: StoredIncident): Pro
   incident.progress.shipped = shipped.id;
   incident.progress.shipSentAt = clock(deps).toISOString();
   note(deps, incident, "Shipped. Waiting for it to go live.");
-  if (shipped.state === "ready") startWatching(deps, incident);
+  if (shipped.live) startWatching(deps, incident);
   deps.store.save(incident);
 }
 
@@ -319,11 +321,11 @@ function startWatching(deps: Deps, incident: StoredIncident): void {
   note(deps, incident, `The fix is live. Watching for ${WATCH_MINUTES} minutes.`);
 }
 
-// Ship can return while production is still building.
+// Ship can return before the fix is live.
 async function waitForLive(deps: Deps, project: Project, incident: StoredIncident): Promise<boolean> {
   const { shipped, shipSentAt } = incident.progress;
   const found = (await deps.vercel.deployments(project)).find((d) => d.id === shipped);
-  if (found?.state === "ready") {
+  if (found?.live) {
     startWatching(deps, incident);
     deps.store.save(incident);
   } else if (found?.state === "failed") {
@@ -352,7 +354,7 @@ async function watchFix(deps: Deps, project: Project, incident: StoredIncident, 
     const lastLook = deps.store.lastChecked(project.name);
     if (!looked || !lastLook || minutesBetween(progress.shippedAt, lastLook) < WATCH_MINUTES) return false;
     incident.state = "resolved";
-    note(deps, incident, "The fix is healthy.");
+    note(deps, incident, `Nothing new went wrong in ${WATCH_MINUTES} minutes.`);
     say(deps, incident, "shipped");
     deps.store.save(incident);
     return true;
@@ -361,12 +363,12 @@ async function watchFix(deps: Deps, project: Project, incident: StoredIncident, 
   const deployments = await deps.vercel.deployments(project);
   const allowed = mayRollBack(project.name, deployments, deps.store.list(), clock(deps));
   let outcome = `I didn't roll it back: ${allowed.reason}.`;
-  if (allowed.ok) {
+  if (allowed.ok && allowed.to) {
     progress.undo = "started";
     note(deps, incident, `Rolling back: ${allowed.reason}.`);
     deps.store.save(incident);
     try {
-      incident.rolledBackTo = (await deps.vercel.rollBack(project)).id;
+      incident.rolledBackTo = (await deps.vercel.rollBack(project, allowed.to)).id;
       outcome = "I rolled it back.";
     } catch (error) {
       giveUp(deps, incident, `The fix didn't work and rolling back failed: ${message(error)}`);
