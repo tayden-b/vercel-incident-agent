@@ -26,7 +26,7 @@ npm run check
 The investigator gets its own copy of the project's repo, so the shop it looks after must not hold the answers. Make a clean copy, turn it into its own Git repo, and deploy that:
 
 ```sh
-npm run copy-shop ~/practice-shop
+npm run copy-shop ~/practice-shop   # only files Git tracks, so no local settings
 npm run break env ~/practice-shop   # changes the copy; commit and deploy it
 npm run unbreak
 ```
