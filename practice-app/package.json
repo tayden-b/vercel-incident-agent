@@ -1,0 +1,33 @@
+{
+  "name": "practice-shop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test",
+    "check": "npm run typecheck && npm test && npm run build",
+    "payments": "node payments-service/server.ts",
+    "break": "node scripts/break.ts",
+    "unbreak": "node scripts/unbreak.ts",
+    "try-breaks": "node scripts/try-breaks.ts",
+    "copy-shop": "node scripts/copy-shop.ts"
+  },
+  "dependencies": {
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^5.9.3"
+  }
+}
