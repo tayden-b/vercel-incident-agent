@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Has its own checks.
+    "practice-app/**",
     // Standalone CommonJS operational scripts, not part of the app.
     "seed-incident.js",
     "setup-wizard.js",

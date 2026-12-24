@@ -97,21 +97,23 @@ export interface PageCheck { load(url: string): Promise<{ ok: boolean; status: n
 
 ## Jobs
 
-Jobs in the same round don't depend on each other and can run at the same time on different Macs. Each round starts from the last one, merged. A person merges between rounds.
+Jobs in the same round don't depend on each other and can run at the same time on different Macs. Each round needs the one before it. Finished work is added to the `rebuild` branch once `./check-all.sh` passes, and every job starts from the newest version of that branch. Jobs in a round can finish in any order.
+
+A person tries the real thing between rounds, because the jobs themselves never deploy or send anything.
 
 ### Round 1
 
 **1A. The skeleton and the loop.** MacBook Air.
-Owns everything except `practice-app/` and `docs/`.
+Owns everything except `practice-app/`, `docs/`, `AGENTS.md` and `check-all.sh`.
 - Remove the v1 app: `src/`, `scripts/`, and config that only it used. It's kept in the `v1` tag.
 - Add `src/types.ts` (above), `src/config.ts` (reads `incident.config.json`), `src/store.ts` (incidents on disk), `src/rules.ts` (what's allowed, as plain functions), `src/loop.ts` (the seven steps), and `src/fakes.ts` (a fake of every interface).
-- `npm run check` runs the type check and tests. Update CI to run it.
+- `npm run check` runs the type check and tests, and leaves out `practice-app/`, which has its own. Update CI to run `./check-all.sh`.
 - Replace the README with a short, honest one: what it does, how it works, that it's being built, and where v1 is.
 - Done when tests run the whole loop on fakes and cover: a failed build, a bad deployment that gets rolled back, a repeat of an open problem, a rejected fix, a fix that doesn't work, something only a person can fix, and a restart in the middle of an incident that neither repeats a step nor loses one.
 
 **1B. The practice app.** MacBook Pro.
 Owns `practice-app/`.
-- A small Next.js shop with its own `package.json`: a product page, a search route, a checkout route that calls a pretend payment service, and `/api/health`. No database and no accounts. It has its own `npm run check`.
+- A small Next.js shop with its own `package.json`: a product page, a search route, a checkout route that calls a pretend payment service, and `/api/health`. No database and no accounts. It has its own `npm run check`, which `./check-all.sh` runs too.
 - `npm run break <name>` makes one realistic mistake in the code, and `npm run unbreak` puts it back. The mistakes: `build` (the build fails), `env` (code reads a renamed setting, so checkout fails), `slow-leak` (search gets worse with each request), `payments-down` (the pretend service is failing and nobody deployed anything), and `coincidence` (payments are down just after a harmless change to checkout).
 - `practice-app/ANSWERS.md` says, for each mistake, the true cause, the right action and the tempting wrong one. The investigator must never be shown this file or the break scripts.
 - Done when each mistake fails the way it should on this Mac, and undoing it passes the checks again.
