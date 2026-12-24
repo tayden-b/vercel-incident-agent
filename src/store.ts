@@ -14,7 +14,8 @@ export type Progress = {
   checked?: boolean;         // the current fix passed the project's checks
   ship?: "started";
   shipped?: string;          // the deployment our fix became
-  shippedAt?: string;
+  shipSentAt?: string;
+  shippedAt?: string;        // when we saw it was live
   stillBroken?: boolean;     // the problem showed up again after shipping
   undo?: "started";
   outbox: string[];          // texts not sent yet

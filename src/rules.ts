@@ -5,6 +5,7 @@ import type { Deployment, Signal } from "./types.ts";
 
 export const MAX_ATTEMPTS = 2;
 export const WATCH_MINUTES = 10;
+export const DEPLOY_WAIT_MINUTES = 30;  // longer than this to go live, and a person looks
 export const NEW_DEPLOY_MINUTES = 60; // older than this, a deploy isn't the suspect
 export const QUIET_MINUTES = 30;      // silent this long, a repeat counts as new
 const ONE_RELEASE_MINUTES = 15;
@@ -86,6 +87,8 @@ export function mayShip(incident: StoredIncident | undefined, branch: string): A
 export function belongsTo(signal: Signal, incident: StoredIncident, now: Date): boolean {
   if (signal.project !== incident.project || !stillCounts(incident, now)) return false;
   if (signal.key === incident.signal.key) return true;
+  // A finished incident only soaks up its own problem. Anything else is new.
+  if (["resolved", "rejected", "needs_person"].includes(incident.state)) return false;
   if (!signal.deploymentId) return false;
   // Our fix broke something else.
   if (signal.deploymentId === incident.progress.shipped) return true;

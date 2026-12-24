@@ -2,7 +2,7 @@
 // the loop can be stopped at any point and carry on where it was.
 import { randomBytes } from "node:crypto";
 import {
-  belongsTo, isSafeBranch, MAX_ATTEMPTS, mayPreview, mayRollBack, mayShip, minutesBetween, WATCH_MINUTES,
+  belongsTo, DEPLOY_WAIT_MINUTES, isSafeBranch, MAX_ATTEMPTS, mayPreview, mayRollBack, mayShip, minutesBetween, WATCH_MINUTES,
 } from "./rules.ts";
 import type { Store, StoredIncident } from "./store.ts";
 import type { Investigator, LogLine, Messenger, PageCheck, Project, Signal, Vercel } from "./types.ts";
@@ -86,15 +86,22 @@ function record(deps: Deps, signal: Signal): void {
     return;
   }
 
-  const { shippedAt } = existing.progress;
-  // Lines written before the fix shipped don't show that it failed.
-  const old = shippedAt !== undefined && signal.logs.length > 0 && signal.logs.every((l) => l.at < shippedAt);
-  if (existing.state === "watching" && !old) existing.progress.stillBroken = true;
+  if (existing.state === "watching" && showsFixFailed(signal, existing)) existing.progress.stillBroken = true;
 
   // Keep the lines: Vercel only holds them for an hour.
   existing.signal.logs = mergeLogs(existing.signal.logs, signal.logs);
   existing.signal.seenAt = signal.seenAt;
   deps.store.save(existing);
+}
+
+function showsFixFailed(signal: Signal, incident: StoredIncident): boolean {
+  const { shipped, shippedAt } = incident.progress;
+  // It names our deployment, so it can't be the old version talking.
+  if (signal.deploymentId === shipped || signal.logs.some((l) => l.deploymentId === shipped)) return true;
+  // Until the fix is live, the old version is still the one failing.
+  if (!shippedAt) return false;
+  // Lines written before then don't count against it.
+  return signal.logs.length === 0 || signal.logs.some((l) => l.at >= shippedAt);
 }
 
 function mergeLogs(kept: LogLine[], added: LogLine[]): LogLine[] {
@@ -222,25 +229,43 @@ async function checkFix(deps: Deps, project: Project, incident: StoredIncident):
     return;
   }
 
-  try {
-    if (!incident.progress.checked) {
-      const checks = await deps.runChecks(project, branch);
-      if (!checks.ok) return attemptFailed(deps, incident, `The project's checks failed: ${checks.detail}`);
-      incident.progress.checked = true;
-      note(deps, incident, "The fix passed the project's checks.");
-      deps.store.save(incident);
-      return;
+  // One thing at a time, each saved, so a restart doesn't do it again.
+  if (!incident.progress.checked) {
+    let checks;
+    try {
+      checks = await deps.runChecks(project, branch);
+    } catch (error) {
+      return attemptFailed(deps, incident, `Checking the fix failed: ${message(error)}`);
     }
+    if (!checks.ok) return attemptFailed(deps, incident, `The project's checks failed: ${checks.detail}`);
+    incident.progress.checked = true;
+    note(deps, incident, "The fix passed the project's checks.");
+    deps.store.save(incident);
+    return;
+  }
 
-    const preview = await deps.vercel.preview(project, branch);
-    if (preview.state !== "ready") return attemptFailed(deps, incident, "The preview didn't build.");
-    for (const page of project.pages) {
-      const result = await deps.pages.load(new URL(page, preview.url).href);
-      if (!result.ok) return attemptFailed(deps, incident, `The preview's ${page} failed: ${result.detail}`);
+  if (!incident.previewUrl) {
+    let preview;
+    try {
+      preview = await deps.vercel.preview(project, branch);
+    } catch (error) {
+      return attemptFailed(deps, incident, `The preview couldn't be deployed: ${message(error)}`);
     }
+    if (preview.state !== "ready") return attemptFailed(deps, incident, "The preview didn't build.");
     incident.previewUrl = preview.url;
-  } catch (error) {
-    return attemptFailed(deps, incident, `Checking the fix failed: ${message(error)}`);
+    note(deps, incident, "Deployed a preview.");
+    deps.store.save(incident);
+    return;
+  }
+
+  for (const page of project.pages) {
+    let result;
+    try {
+      result = await deps.pages.load(new URL(page, incident.previewUrl).href);
+    } catch (error) {
+      return attemptFailed(deps, incident, `The preview's ${page} failed: ${message(error)}`);
+    }
+    if (!result.ok) return attemptFailed(deps, incident, `The preview's ${page} failed: ${result.detail}`);
   }
 
   incident.state = "waiting_for_approval";
@@ -283,9 +308,32 @@ async function ship(deps: Deps, project: Project, incident: StoredIncident): Pro
 
   incident.state = "watching";
   incident.progress.shipped = shipped.id;
-  incident.progress.shippedAt = clock(deps).toISOString();
-  note(deps, incident, `Shipped. Watching for ${WATCH_MINUTES} minutes.`);
+  incident.progress.shipSentAt = clock(deps).toISOString();
+  note(deps, incident, "Shipped. Waiting for it to go live.");
+  if (shipped.state === "ready") startWatching(deps, incident);
   deps.store.save(incident);
+}
+
+function startWatching(deps: Deps, incident: StoredIncident): void {
+  incident.progress.shippedAt = clock(deps).toISOString();
+  note(deps, incident, `The fix is live. Watching for ${WATCH_MINUTES} minutes.`);
+}
+
+// Ship can return while production is still building.
+async function waitForLive(deps: Deps, project: Project, incident: StoredIncident): Promise<boolean> {
+  const { shipped, shipSentAt } = incident.progress;
+  const found = (await deps.vercel.deployments(project)).find((d) => d.id === shipped);
+  if (found?.state === "ready") {
+    startWatching(deps, incident);
+    deps.store.save(incident);
+  } else if (found?.state === "failed") {
+    attemptFailed(deps, incident, "The fix didn't build in production.", true);
+  } else if (minutesBetween(shipSentAt!, clock(deps)) >= DEPLOY_WAIT_MINUTES) {
+    giveUp(deps, incident, `The fix still wasn't live after ${DEPLOY_WAIT_MINUTES} minutes. Check the deployment.`);
+  } else {
+    return false;
+  }
+  return true;
 }
 
 async function watchFix(deps: Deps, project: Project, incident: StoredIncident, looked: boolean): Promise<boolean> {
@@ -296,9 +344,13 @@ async function watchFix(deps: Deps, project: Project, incident: StoredIncident, 
     return true;
   }
 
+  if (!progress.shippedAt) return waitForLive(deps, project, incident);
+
   if (!progress.stillBroken) {
-    // Don't call it healthy unless we could actually look just now.
-    if (!looked || minutesBetween(progress.shippedAt!, clock(deps)) < WATCH_MINUTES) return false;
+    // Healthy only if a look that began after the window ended found nothing.
+    // Other incidents can take minutes, so the time now doesn't tell us that.
+    const lastLook = deps.store.lastChecked(project.name);
+    if (!looked || !lastLook || minutesBetween(progress.shippedAt, lastLook) < WATCH_MINUTES) return false;
     incident.state = "resolved";
     note(deps, incident, "The fix is healthy.");
     say(deps, incident, "shipped");
@@ -338,6 +390,7 @@ function attemptFailed(deps: Deps, incident: StoredIncident, why: string, tellNo
   delete progress.investigated;
   delete progress.checked;
   delete progress.shipped;
+  delete progress.shipSentAt;
   delete progress.shippedAt;
   delete progress.stillBroken;
   deps.store.save(incident);

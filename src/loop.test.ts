@@ -298,6 +298,25 @@ test("an investigation that keeps failing is handed over", async () => {
   assert.equal(w.investigator.calls, 2);
 });
 
+test("a restart during the page checks doesn't deploy the preview again", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const w = world();
+  const load = w.pages.load.bind(w.pages);
+  w.pages.load = async () => {
+    w.store.crashAt = 0; // nothing more gets written
+    throw new Crashed("stopped");
+  };
+  w.watch.signals = [w.signal()];
+  await w.run().catch((error) => assert.ok(error instanceof Crashed));
+
+  w.pages.load = load;
+  w.store = new CrashingStore(w.folder);
+  await w.run();
+  assert.equal(w.only().state, "waiting_for_approval");
+  assert.equal(w.only().attempts, 1);
+  assert.equal(w.vercel.calls.filter((c) => c.startsWith("preview")).length, 1);
+});
+
 test("texts that can't be sent are kept and sent later", async () => {
   const w = world();
   w.messenger.down = true;
@@ -308,6 +327,88 @@ test("texts that can't be sent are kept and sent later", async () => {
   w.messenger.down = false;
   await w.run();
   assert.equal(w.messenger.sent.length, 2);
+});
+
+describe("a fix that takes a while to go live", () => {
+  // Ship returns while production is still building.
+  async function shipSlowly() {
+    const w = world();
+    w.vercel.shipState = "building";
+    await approveAndShip(w);
+    return w;
+  }
+
+  test("isn't watched until it's live, and the old version's errors don't count", async () => {
+    const w = await shipSlowly();
+    w.clock.pass(15);
+    w.watch.signals = [w.signal()];
+    await w.run();
+    assert.equal(w.only().state, "watching");
+
+    w.watch.signals = [];
+    w.vercel.list[0]!.state = "ready";
+    await w.run();
+    w.clock.pass(9);
+    await w.run();
+    assert.equal(w.only().state, "watching");
+
+    w.clock.pass(2);
+    await w.run();
+    assert.equal(w.only().state, "resolved");
+    assert.equal(w.vercel.calls.filter((c) => c === "rollBack").length, 1);
+  });
+
+  test("and then fails to build gets another try", async () => {
+    const w = await shipSlowly();
+    w.vercel.list[0]!.state = "failed";
+    await w.run();
+    assert.equal(w.only().attempts, 2);
+    assert.equal(w.only().state, "waiting_for_approval");
+  });
+
+  test("and never does is handed to the person", async () => {
+    const w = await shipSlowly();
+    w.clock.pass(31);
+    await w.run();
+    assert.equal(w.only().state, "needs_person");
+    assert.match(w.messenger.sent.at(-1)!, /wasn't live/);
+  });
+});
+
+test("time spent on other incidents doesn't cut the watch short", async () => {
+  const w = world();
+  await approveAndShip(w);
+  w.clock.pass(8);
+  // A different problem whose investigation runs past the end of the window.
+  w.investigator.investigate = async () => {
+    w.clock.pass(3);
+    return { cause: "Another company is down.", evidence: [], outcome: "needs_person" };
+  };
+  w.watch.signals = [w.signal({ key: "other", deploymentId: undefined })];
+  const [fix] = w.store.list();
+  // Listed first, so it runs before the watched incident is looked at.
+  w.store.save({
+    ...fix!, id: "earlier", openedAt: w.clock.ago(60), state: "investigating", attempts: 0,
+    signal: w.signal({ key: "other", deploymentId: undefined }), progress: { rollback: "done", outbox: [] },
+  });
+  await w.run();
+  assert.equal(w.store.get(fix!.id)!.state, "watching");
+
+  w.watch.signals = [];
+  await w.run();
+  assert.equal(w.store.get(fix!.id)!.state, "resolved");
+});
+
+test("a different problem isn't swallowed by a finished incident", async () => {
+  const w = world();
+  w.watch.signals = [w.signal()];
+  await w.run();
+  w.store.decide(w.only().id, "reject");
+  await w.run();
+  w.watch.signals = [w.signal({ key: "search-500", summary: "Search is failing" })];
+  await w.run();
+  assert.equal(w.store.list().length, 2);
+  assert.equal(w.investigator.calls, 2);
 });
 
 describe("a restart in the middle of an incident", () => {
