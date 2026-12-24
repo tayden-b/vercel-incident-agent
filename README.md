@@ -41,13 +41,14 @@ Ruling a hypothesis *out* is treated as a first-class result. The upstream-degra
 
 The agents, tools, streaming, persistence, and approval flow are real. The incidents are synthetic: a scenario is a fixture with a realistic log corpus (~60-70 lines with noise), a deploy diff, env state, metrics, and upstream statuses. The investigation tools read from the scenario in demo mode; the agents don't know the difference and the ground truth is never exposed to them. This keeps the demo reproducible and free of a dependency on a production app that's actually on fire.
 
-Three scenarios ship today:
+Four scenarios ship today:
 
 | Scenario | Root cause | What it demonstrates |
 |---|---|---|
 | Env var regression | Code renamed an env var; project settings didn't | Deploy-correlated config failure; env fix beats rollback |
 | Connection pool exhaustion | Refactor created a DB client per request | Gradual degradation under load; diff reading |
 | Upstream API degradation | Third-party API is down; no deploy involved | Knowing when **not** to roll back |
+| Deploy coincidence (trap) | A deploy just touched the failing route — but errors predate it and the payment provider is down | Resisting the obvious wrong answer; timing evidence over correlation |
 
 ## Running it
 
@@ -66,6 +67,36 @@ Works with either provider: `ANTHROPIC_API_KEY` (default model `claude-haiku-4-5
 npx tsx scripts/smoke.ts upstream-degradation
 ```
 
+## Evaluation
+
+Every scenario carries a human-authored answer key the agents never see: the root cause (as concepts the RCA must mention), the correct primary action kind, action kinds that are forbidden (a rollback that would do nothing), and whether paging a human is warranted. `npm run eval` injects each scenario, runs the full pipeline, and scores the resolution report with deterministic scorers (`src/lib/eval/score.ts`, unit-tested) — no LLM-as-judge, so a score change means the agent changed, not the judge.
+
+| Metric | What it measures |
+|---|---|
+| Diagnosis | fraction of ground-truth concepts the stated root cause mentions |
+| Remediation | primary action has the correct kind **and** no forbidden action appears anywhere in the proposal |
+| Unnecessary escalation | runs that proposed `escalate` when the incident didn't warrant a human |
+
+**Latest run: skipped.** The harness was built and exercised end to end, but the provider key available at build time was invalid, so no scores have been recorded yet. The scorecard below is the shape `npm run eval` prints; the numbers land once it runs with a live key (results also go to `evals/results.json`).
+
+| Scenario             | Runs | Diagnosis | Remediation | Unnecessary escalation | Status          |
+|----------------------|------|-----------|-------------|------------------------|-----------------|
+| env-var-regression   | 1    | —         | —           | —                      | skipped: no key |
+| connection-pool      | 1    | —         | —           | —                      | skipped: no key |
+| upstream-degradation | 1    | —         | —           | —                      | skipped: no key |
+| deploy-coincidence   | 1    | —         | —           | —                      | skipped: no key |
+
+```bash
+npm run eval                          # every scenario once, prints the scorecard
+EVAL_REPS=5 npm run eval              # 5 runs per scenario (agents are non-deterministic)
+npm run eval -- deploy-coincidence    # one scenario
+BRAINTRUST_API_KEY=... npm run eval   # also logs the run as a Braintrust experiment
+```
+
+With `BRAINTRUST_API_KEY` set, the same cases and scorers are pushed through Braintrust's `Eval()` as an experiment in the `vercel-incident-agent` project, so prompt and model changes are comparable run over run. Without it the harness is fully offline; without a provider key it prints the table with every row marked `skipped: no key` and exits 0.
+
+*Why evals:* an agent you can't score is an agent you can't change safely — every prompt tweak is a vibe until a number moves. For a team rolling this out, the scorecard is the deployment gate: it turns "does the triage agent work?" into "11/12 correct root causes, 0 false rollbacks", which is the sentence that gets an agent past a change-review board.
+
 ## Stack
 
 Next.js (App Router) · Vercel AI SDK (`streamText` tool loops) · Drizzle + libSQL (SQLite locally, Turso in production) · Tailwind. Deploys on Vercel; the investigation route sets `maxDuration = 300` and streams for the life of the pipeline.
@@ -80,4 +111,4 @@ Next.js (App Router) · Vercel AI SDK (`streamText` tool loops) · Drizzle + lib
 ## Next
 
 - Live mode: ingest real Vercel runtime logs (the tool interface is already source-agnostic)
-- Eval harness scoring diagnosis verdicts and chosen actions against scenario ground truth
+- Run the eval harness with a live key at N=5 and publish real numbers; add a GIF of the war room

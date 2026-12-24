@@ -99,6 +99,11 @@ export const envVarRegression: Scenario = {
   groundTruth: {
     rootCause:
       "Deploy e3f81a2 renamed STRIPE_WEBHOOK_SECRET to PAYMENTS_WEBHOOK_SECRET in code; the project env still only defines the old name, so the webhook route throws at module init.",
+    rootCauseKeywords: [["PAYMENTS_WEBHOOK_SECRET"], ["renam", "STRIPE_WEBHOOK_SECRET"], ["e3f81a2", "dpl_4vXq9Kc2", "unify payments config"]],
     correctActionKind: "env_update",
+    expectedRemediation:
+      "Add PAYMENTS_WEBHOOK_SECRET to the project env (same value as STRIPE_WEBHOOK_SECRET) and redeploy. Rollback is acceptable as a fallback but not primary — it reverts a wanted refactor.",
+    forbiddenActionKinds: [],
+    expectedEscalation: false,
   },
 };

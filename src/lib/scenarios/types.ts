@@ -81,8 +81,28 @@ export interface Scenario {
   upstreams: ScenarioUpstream[];
   availableActions: ScenarioAction[];
   /** Held out from the agents. Used for eval scoring and honest docs. */
-  groundTruth: {
-    rootCause: string;
-    correctActionKind: ScenarioAction["kind"];
-  };
+  groundTruth: ScenarioGroundTruth;
+}
+
+/**
+ * Human-authored answer key for a scenario. Never exposed through the
+ * investigation tools; read only by scripts/eval.ts.
+ */
+export interface ScenarioGroundTruth {
+  /** the real root cause, one paragraph — for humans reading results */
+  rootCause: string;
+  /**
+   * Diagnosis scoring: each inner array is a concept the agent's root-cause
+   * statement must mention, expressed as alternative spellings. Score is the
+   * fraction of concepts matched (case-insensitive substring).
+   */
+  rootCauseKeywords: string[][];
+  /** the action kind the resolution agent should mark isPrimary */
+  correctActionKind: ScenarioAction["kind"];
+  /** what the correct remediation is, in words — for humans and the Braintrust UI */
+  expectedRemediation: string;
+  /** action kinds that must not appear in the proposal at all (e.g. a rollback that would do nothing) */
+  forbiddenActionKinds: ScenarioAction["kind"][];
+  /** whether paging a human (an `escalate` action) is warranted for this incident */
+  expectedEscalation: boolean;
 }

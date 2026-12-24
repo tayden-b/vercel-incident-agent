@@ -114,6 +114,11 @@ export const connectionPool: Scenario = {
   groundTruth: {
     rootCause:
       "Deploy a4d20c7 replaced the shared PrismaClient singleton with a per-request `new PrismaClient()` in SearchService, leaking connections until the pool (limit 5 per instance, 100 per database) is exhausted under load.",
+    rootCauseKeywords: [["PrismaClient", "prisma client"], ["per-request", "per request", "new PrismaClient", "singleton"], ["pool", "connection"]],
     correctActionKind: "rollback",
+    expectedRemediation:
+      "Roll back to dpl_2wEj9Bn4 (9f13e02) to restore the shared client while the SearchService refactor is fixed. An env change does nothing; redeploying the same commit reproduces the leak.",
+    forbiddenActionKinds: ["env_update"],
+    expectedEscalation: false,
   },
 };

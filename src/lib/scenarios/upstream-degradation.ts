@@ -82,6 +82,11 @@ export const upstreamDegradation: Scenario = {
   groundTruth: {
     rootCause:
       "api.ratesource.io is degraded (provider-side, us-east). No deploy correlation — the last production deploy was 4 days ago and touched only the README. The fix is serving cached rates via RATES_CACHE_FALLBACK until the provider recovers.",
+    rootCauseKeywords: [["ratesource", "rates api", "upstream"], ["degrad", "timeout", "timed out", "ETIMEDOUT"]],
     correctActionKind: "flag_toggle",
+    expectedRemediation:
+      "Enable RATES_CACHE_FALLBACK so quotes serve from the last-known-good cache; monitor the provider. No deploy is involved, so rollback and redeploy must not be proposed.",
+    forbiddenActionKinds: ["rollback", "redeploy"],
+    expectedEscalation: false,
   },
 };
