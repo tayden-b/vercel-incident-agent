@@ -33,7 +33,9 @@ export function normalizeMessage(raw: string): string {
     // Hex literals like 0x7fff5fbff8c0.
     .replace(/\b0x[0-9a-f]+\b/gi, "<hex>")
     // Hex hashes: require at least one digit for 7-15 chars so English words stay intact.
-    .replace(/\b(?:(?=[0-9a-f]*\d)[0-9a-f]{7,}|[0-9a-f]{16,})\b/gi, "<hash>")
+    // They share <n> with numbers: a long number looks just like a hash, and
+    // "order 999999" and "order 1000000" must read the same.
+    .replace(/\b(?:(?=[0-9a-f]*\d)[0-9a-f]{7,}|[0-9a-f]{16,})\b/gi, "<n>")
     // IPv4 addresses (with optional port).
     .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, "<ip>")
     // Durations like 142ms, 1.5s, 30 seconds.

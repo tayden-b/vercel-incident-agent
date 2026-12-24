@@ -57,7 +57,7 @@ describe("VercelReader.deployments", () => {
     assert.equal(calls[0]!.command, "vercel");
     assert.deepEqual(calls[0]!.args, [
       "api",
-      "/v7/deployments?projectId=practice-shop&limit=100",
+      "/v7/deployments?projectId=practice-shop&target=production&limit=100",
       "--raw",
       "--non-interactive",
       "--scope",

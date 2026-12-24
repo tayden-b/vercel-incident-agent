@@ -137,9 +137,10 @@ export function createVercelReader(options: VercelReaderOptions = {}): VercelRea
     async deployments(project: Project): Promise<Deployment[]> {
       const targetProject = assertSafeArg(project.vercelProject, "vercelProject");
       // Not `vercel list`: CLI 59.5.0 prints only an `id` field there, and the API
-      // names it `uid`. 100 is the most one page holds, so previews don't crowd
-      // out production.
-      const query = `projectId=${encodeURIComponent(targetProject)}&limit=100`;
+      // names it `uid`. Production only, asked of the server, so a busy day of
+      // previews can't push a failed release off the page. Nothing reads previews
+      // from this list.
+      const query = `projectId=${encodeURIComponent(targetProject)}&target=production&limit=100`;
       const args = ["api", `/v7/deployments?${query}`, "--raw", "--non-interactive", ...scopeArgs()];
       const result = await run("vercel", args, { cwd: projectCwd(project), timeoutMs });
       if (result.exitCode !== 0) {

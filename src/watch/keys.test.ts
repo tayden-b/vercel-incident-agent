@@ -146,3 +146,8 @@ test("build wrapper lines don't hide which error broke the build", () => {
   assert.match(pickBuildError(price)!, /salePriceCents/);
   assert.notEqual(deployFailedKey(price), deployFailedKey(missing));
 });
+
+test("a number getting longer, or a hash with no letters, doesn't change the key", () => {
+  const key = (value: string) => errorKey({ message: `Order ${value} failed` });
+  for (const value of ["1000000", "1234567890123456", "a1b2c3d"]) assert.equal(key(value), key("999999"), value);
+});
