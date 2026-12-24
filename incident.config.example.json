@@ -1,0 +1,15 @@
+{
+  "phoneNumber": "+15555550100",
+  "dryRun": true,
+  "projects": [
+    {
+      "name": "practice-shop",
+      "path": "/path/to/your/repo",
+      "root": "practice-app",
+      "vercelProject": "your-vercel-project",
+      "url": "https://example.com",
+      "pages": ["/", "/api/health"],
+      "checks": ["npm ci", "npm run check"]
+    }
+  ]
+}

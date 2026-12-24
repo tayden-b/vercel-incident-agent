@@ -1,0 +1,381 @@
+// The seven steps. Each step saves what it did before the next one starts, so
+// the loop can be stopped at any point and carry on where it was.
+import { randomBytes } from "node:crypto";
+import {
+  belongsTo, isSafeBranch, MAX_ATTEMPTS, mayPreview, mayRollBack, mayShip, minutesBetween, WATCH_MINUTES,
+} from "./rules.ts";
+import type { Store, StoredIncident } from "./store.ts";
+import type { Investigator, LogLine, Messenger, PageCheck, Project, Signal, Vercel } from "./types.ts";
+import { plainWords, type TextKind, type Words } from "./words.ts";
+
+// Problems seen since a time. An empty list means all is well; throw if you
+// couldn't look, so silence isn't mistaken for health.
+export type Watch = (p: Project, since: Date) => Promise<Signal[]>;
+export type RunChecks = (p: Project, branch: string) => Promise<{ ok: boolean; detail: string }>;
+
+export type Deps = {
+  projects: Project[];
+  store: Store;
+  vercel: Vercel;
+  investigator: Investigator;
+  messenger: Messenger;
+  pages: PageCheck;
+  watch: Watch;
+  runChecks: RunChecks;
+  words?: Words;
+  now?: () => Date;
+};
+
+const KEPT_LOG_LINES = 500;
+const FIRST_LOOK_MINUTES = 60; // the free plan keeps logs for an hour
+
+// One round: look at every project, then move each incident as far as it can go.
+export async function tick(deps: Deps): Promise<void> {
+  for (const project of deps.projects) {
+    const looked = await look(deps, project);
+    for (const incident of deps.store.list()) {
+      if (incident.project !== project.name) continue;
+      try {
+        await advance(deps, project, incident.id, looked);
+      } catch (error) {
+        // Everything done so far is saved. The next round tries again.
+        console.error(`${incident.id}: ${message(error)}`);
+      }
+    }
+  }
+}
+
+const clock = (deps: Deps): Date => deps.now?.() ?? new Date();
+
+// Steps 1 and 2: watch, and decide if it's new. Says whether we could look.
+async function look(deps: Deps, project: Project): Promise<boolean> {
+  const startedAt = clock(deps);
+  const since = deps.store.lastChecked(project.name)
+    ?? new Date(startedAt.getTime() - FIRST_LOOK_MINUTES * 60_000);
+  let signals: Signal[];
+  try {
+    signals = await deps.watch(project, since);
+  } catch (error) {
+    console.error(`Couldn't check ${project.name}: ${message(error)}`);
+    return false;
+  }
+  for (const signal of signals) record(deps, signal);
+  // Only after the signals are saved.
+  deps.store.setLastChecked(project.name, startedAt);
+  return true;
+}
+
+function record(deps: Deps, signal: Signal): void {
+  const now = clock(deps);
+  const existing = deps.store.list().findLast((i) => belongsTo(signal, i, now));
+
+  if (!existing) {
+    const stamp = now.toISOString().replace(/\D/g, "").slice(0, 14);
+    const incident: StoredIncident = {
+      id: `${signal.project}-${stamp}-${randomBytes(2).toString("hex")}`,
+      project: signal.project,
+      signal,
+      openedAt: now.toISOString(),
+      state: "open",
+      attempts: 0,
+      timeline: [],
+      progress: { outbox: [] },
+    };
+    note(deps, incident, `Found: ${signal.summary}`);
+    deps.store.save(incident);
+    return;
+  }
+
+  const { shippedAt } = existing.progress;
+  // Lines written before the fix shipped don't show that it failed.
+  const old = shippedAt !== undefined && signal.logs.length > 0 && signal.logs.every((l) => l.at < shippedAt);
+  if (existing.state === "watching" && !old) existing.progress.stillBroken = true;
+
+  // Keep the lines: Vercel only holds them for an hour.
+  existing.signal.logs = mergeLogs(existing.signal.logs, signal.logs);
+  existing.signal.seenAt = signal.seenAt;
+  deps.store.save(existing);
+}
+
+function mergeLogs(kept: LogLine[], added: LogLine[]): LogLine[] {
+  const all = new Map([...kept, ...added].map((line) => [JSON.stringify(line), line]));
+  // The first lines show how it began, so those are the ones to keep.
+  return [...all.values()].slice(0, KEPT_LOG_LINES);
+}
+
+async function advance(deps: Deps, project: Project, id: string, looked: boolean): Promise<void> {
+  for (;;) {
+    await sendTexts(deps, id);
+    const incident = deps.store.get(id)!;
+    if (!(await step(deps, project, incident, looked))) return;
+  }
+}
+
+// Do the next thing for an incident. False means there's nothing to do for now.
+async function step(deps: Deps, project: Project, incident: StoredIncident, looked: boolean): Promise<boolean> {
+  switch (incident.state) {
+    case "open":
+      incident.state = "investigating";
+      deps.store.save(incident);
+      return true;
+    case "investigating":
+      if (incident.progress.rollback !== "done") await limitDamage(deps, project, incident);
+      else if (!incident.progress.investigated) await investigate(deps, project, incident);
+      else await checkFix(deps, project, incident);
+      return true;
+    case "waiting_for_approval":
+      return readAnswer(deps, incident);
+    case "shipping":
+      await ship(deps, project, incident);
+      return true;
+    case "watching":
+      return watchFix(deps, project, incident, looked);
+    default:
+      return false; // resolved, needs_person and rejected are finished
+  }
+}
+
+// Step 3: roll back a new release that's broken.
+async function limitDamage(deps: Deps, project: Project, incident: StoredIncident): Promise<void> {
+  const { progress } = incident;
+
+  // We were stopped mid-rollback. Trying again could go back two versions.
+  if (progress.rollback === "started") {
+    progress.rollback = "done";
+    say(deps, incident, "failed", "I was stopped while rolling back. Check which version is live.");
+    deps.store.save(incident);
+    return;
+  }
+
+  const deployments = await deps.vercel.deployments(project);
+  const allowed = mayRollBack(project.name, deployments, deps.store.list(), clock(deps));
+  if (!allowed.ok) {
+    progress.rollback = "done";
+    note(deps, incident, `No rollback: ${allowed.reason}.`);
+    deps.store.save(incident);
+    return;
+  }
+
+  const live = deployments.find((d) => d.target === "production" && d.state === "ready")!;
+  progress.rollback = "started";
+  progress.rolledBackFrom = live.id; // so no other incident rolls this release back
+  note(deps, incident, `Rolling back: ${allowed.reason}.`);
+  deps.store.save(incident);
+
+  try {
+    const restored = await deps.vercel.rollBack(project);
+    incident.rolledBackTo = restored.id;
+    say(deps, incident, "rolled_back");
+  } catch (error) {
+    note(deps, incident, `Rollback failed: ${message(error)}`);
+    say(deps, incident, "failed", "I couldn't roll back. The broken version may still be live.");
+  }
+  progress.rollback = "done";
+  deps.store.save(incident);
+}
+
+// Step 4: ask Claude for the cause and a fix.
+async function investigate(deps: Deps, project: Project, incident: StoredIncident): Promise<void> {
+  if (incident.attempts >= MAX_ATTEMPTS) {
+    giveUp(deps, incident, `I tried ${MAX_ATTEMPTS} times without a working fix.`);
+    return;
+  }
+  // Counted before it starts, so restarts can't investigate forever.
+  incident.attempts += 1;
+  note(deps, incident, `Investigating, attempt ${incident.attempts}.`);
+  deps.store.save(incident);
+
+  try {
+    incident.diagnosis = await deps.investigator.investigate(project, incident);
+  } catch (error) {
+    note(deps, incident, `The investigation failed: ${message(error)}`);
+    deps.store.save(incident);
+    return; // the next step tries again, up to the limit
+  }
+  incident.progress.investigated = true;
+  note(deps, incident, `Cause: ${incident.diagnosis.cause}`);
+  deps.store.save(incident);
+}
+
+// Steps 5 and 6: check the fix ourselves, then tell the person.
+async function checkFix(deps: Deps, project: Project, incident: StoredIncident): Promise<void> {
+  const diagnosis = incident.diagnosis!;
+
+  if (diagnosis.outcome === "needs_person") {
+    incident.state = "needs_person";
+    say(deps, incident, "needs_person");
+    deps.store.save(incident);
+    return;
+  }
+  if (diagnosis.outcome === "not_a_problem") {
+    incident.state = "resolved";
+    note(deps, incident, "Not a problem.");
+    // A rollback blocks new pushes, so the person has to hear about this one.
+    if (incident.rolledBackTo) say(deps, incident, "needs_person", "Promote a deployment when you're ready.");
+    deps.store.save(incident);
+    return;
+  }
+
+  const branch = diagnosis.branch ?? "";
+  if (!isSafeBranch(branch) || !mayPreview(branch).ok) {
+    attemptFailed(deps, incident, "There was no usable fix branch.");
+    return;
+  }
+
+  try {
+    if (!incident.progress.checked) {
+      const checks = await deps.runChecks(project, branch);
+      if (!checks.ok) return attemptFailed(deps, incident, `The project's checks failed: ${checks.detail}`);
+      incident.progress.checked = true;
+      note(deps, incident, "The fix passed the project's checks.");
+      deps.store.save(incident);
+      return;
+    }
+
+    const preview = await deps.vercel.preview(project, branch);
+    if (preview.state !== "ready") return attemptFailed(deps, incident, "The preview didn't build.");
+    for (const page of project.pages) {
+      const result = await deps.pages.load(new URL(page, preview.url).href);
+      if (!result.ok) return attemptFailed(deps, incident, `The preview's ${page} failed: ${result.detail}`);
+    }
+    incident.previewUrl = preview.url;
+  } catch (error) {
+    return attemptFailed(deps, incident, `Checking the fix failed: ${message(error)}`);
+  }
+
+  incident.state = "waiting_for_approval";
+  say(deps, incident, "fix_ready");
+  deps.store.save(incident);
+}
+
+function readAnswer(deps: Deps, incident: StoredIncident): boolean {
+  const decision = deps.store.decision(incident.id);
+  // An answer about an earlier fix doesn't count for this one.
+  if (!decision || decision.attempt !== incident.attempts) return false;
+  incident.state = decision.answer === "approve" ? "shipping" : "rejected";
+  note(deps, incident, decision.answer === "approve" ? "Approved." : "Rejected.");
+  deps.store.save(incident);
+  return true;
+}
+
+// Step 7: ship what was approved.
+async function ship(deps: Deps, project: Project, incident: StoredIncident): Promise<void> {
+  if (incident.progress.ship === "started") {
+    return giveUp(deps, incident, "I was stopped while shipping. Check what's live and the main branch.");
+  }
+  const branch = incident.diagnosis?.branch ?? "";
+  const allowed = mayShip(incident, branch);
+  if (!allowed.ok) return giveUp(deps, incident, `I didn't ship: ${allowed.reason}.`);
+
+  incident.progress.ship = "started";
+  note(deps, incident, "Shipping the fix.");
+  deps.store.save(incident);
+
+  let shipped;
+  try {
+    shipped = await deps.vercel.ship(project, branch);
+  } catch (error) {
+    // It may have got partway, so a person has to look.
+    return giveUp(deps, incident, `Shipping failed partway: ${message(error)}`);
+  }
+  delete incident.progress.ship;
+  if (shipped.state === "failed") return attemptFailed(deps, incident, "The fix didn't build in production.");
+
+  incident.state = "watching";
+  incident.progress.shipped = shipped.id;
+  incident.progress.shippedAt = clock(deps).toISOString();
+  note(deps, incident, `Shipped. Watching for ${WATCH_MINUTES} minutes.`);
+  deps.store.save(incident);
+}
+
+async function watchFix(deps: Deps, project: Project, incident: StoredIncident, looked: boolean): Promise<boolean> {
+  const { progress } = incident;
+
+  if (progress.undo === "started") {
+    giveUp(deps, incident, "The fix didn't work and I was stopped while rolling it back. Check what's live.");
+    return true;
+  }
+
+  if (!progress.stillBroken) {
+    // Don't call it healthy unless we could actually look just now.
+    if (!looked || minutesBetween(progress.shippedAt!, clock(deps)) < WATCH_MINUTES) return false;
+    incident.state = "resolved";
+    note(deps, incident, "The fix is healthy.");
+    say(deps, incident, "shipped");
+    deps.store.save(incident);
+    return true;
+  }
+
+  const deployments = await deps.vercel.deployments(project);
+  const allowed = mayRollBack(project.name, deployments, deps.store.list(), clock(deps));
+  let outcome = `I didn't roll it back: ${allowed.reason}.`;
+  if (allowed.ok) {
+    progress.undo = "started";
+    note(deps, incident, `Rolling back: ${allowed.reason}.`);
+    deps.store.save(incident);
+    try {
+      incident.rolledBackTo = (await deps.vercel.rollBack(project)).id;
+      outcome = "I rolled it back.";
+    } catch (error) {
+      giveUp(deps, incident, `The fix didn't work and rolling back failed: ${message(error)}`);
+      return true;
+    }
+    delete progress.undo;
+  }
+  attemptFailed(deps, incident, `The problem was still there after shipping. ${outcome}`, true);
+  return true;
+}
+
+// Try again if there's an attempt left, otherwise hand it to the person.
+function attemptFailed(deps: Deps, incident: StoredIncident, why: string, tellNow = false): void {
+  note(deps, incident, why);
+  if (incident.attempts >= MAX_ATTEMPTS) return giveUp(deps, incident, why);
+
+  if (tellNow) say(deps, incident, "failed", `${why} Trying once more.`);
+  incident.state = "investigating";
+  delete incident.previewUrl;
+  const { progress } = incident;
+  delete progress.investigated;
+  delete progress.checked;
+  delete progress.shipped;
+  delete progress.shippedAt;
+  delete progress.stillBroken;
+  deps.store.save(incident);
+}
+
+function giveUp(deps: Deps, incident: StoredIncident, why: string): void {
+  incident.state = "needs_person";
+  note(deps, incident, why);
+  say(deps, incident, "failed", why);
+  deps.store.save(incident);
+}
+
+function note(deps: Deps, incident: StoredIncident, text: string): void {
+  incident.timeline.push({ at: clock(deps).toISOString(), text });
+}
+
+// Queue a text. It's saved with the change it's about, so it can't get lost.
+function say(deps: Deps, incident: StoredIncident, kind: TextKind, extra?: string): void {
+  incident.progress.outbox.push((deps.words ?? plainWords)(kind, incident, extra));
+}
+
+// A stop between sending and saving sends a text twice. That beats losing it.
+async function sendTexts(deps: Deps, id: string): Promise<void> {
+  const incident = deps.store.get(id)!;
+  while (incident.progress.outbox.length > 0) {
+    try {
+      await deps.messenger.send(incident.progress.outbox[0]!);
+    } catch (error) {
+      // Texting being down shouldn't stop the work.
+      console.error(`Couldn't send a text: ${message(error)}`);
+      return;
+    }
+    incident.progress.outbox.shift();
+    deps.store.save(incident);
+  }
+}
+
+// Error text can be long and isn't ours, so keep a short piece.
+function message(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, 300);
+}
