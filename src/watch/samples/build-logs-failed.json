@@ -1,0 +1,42 @@
+[
+  {
+    "type": "command",
+    "created": 1767269401000,
+    "date": 1767269401000,
+    "deploymentId": "dpl_prod_failed_004",
+    "level": "info",
+    "text": "Running \"npm run build\""
+  },
+  {
+    "type": "stdout",
+    "created": 1767269405000,
+    "date": 1767269405000,
+    "deploymentId": "dpl_prod_failed_004",
+    "level": "info",
+    "text": "   ▲ Next.js 15.2.0\n   Creating an optimized production build ..."
+  },
+  {
+    "type": "stdout",
+    "created": 1767269409000,
+    "date": 1767269409000,
+    "deploymentId": "dpl_prod_failed_004",
+    "level": "warning",
+    "text": "Warning: unused import in lib/products.ts"
+  },
+  {
+    "type": "stderr",
+    "created": 1767269412000,
+    "date": 1767269412000,
+    "deploymentId": "dpl_prod_failed_004",
+    "level": "error",
+    "text": "\u001b[31mFailed to compile.\u001b[39m\n./lib/checkout.ts:14:22\nType error: Property 'priceCents' does not exist on type 'Product'."
+  },
+  {
+    "type": "stderr",
+    "created": 1767269413000,
+    "date": 1767269413000,
+    "deploymentId": "dpl_prod_failed_004",
+    "level": "error",
+    "text": "Error: Command \"npm run build\" exited with 1"
+  }
+]

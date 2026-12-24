@@ -1,0 +1,66 @@
+{
+  "contextName": "example-team",
+  "deployments": [
+    {
+      "uid": "dpl_prod_ready_002",
+      "url": "practice-shop-prod-002.example.com",
+      "name": "practice-shop",
+      "state": "READY",
+      "target": "production",
+      "createdAt": 1767268800000,
+      "buildingAt": 1767268805000,
+      "ready": 1767268842000,
+      "creator": {
+        "uid": "user_example_01",
+        "username": "example-dev"
+      },
+      "meta": {
+        "githubCommitSha": "9f8e7d6c5b4a3210fedcba9876543210abcdef12",
+        "githubCommitMessage": "Update checkout copy\n\nMinor wording tweak.",
+        "githubCommitRef": "main"
+      }
+    },
+    {
+      "uid": "dpl_preview_003",
+      "url": "practice-shop-pr-42.example.com",
+      "name": "practice-shop",
+      "state": "ERROR",
+      "target": null,
+      "createdAt": 1767269100000,
+      "buildingAt": 1767269104000,
+      "creator": {
+        "uid": "user_example_01",
+        "username": "example-dev"
+      },
+      "meta": {
+        "githubCommitSha": "111122223333444455556666777788889999aaaa",
+        "githubCommitMessage": "WIP experiment",
+        "githubCommitRef": "feat/experiment"
+      }
+    },
+    {
+      "uid": "dpl_prod_ready_001",
+      "url": "practice-shop-prod-001.example.com",
+      "name": "practice-shop",
+      "state": "READY",
+      "target": "production",
+      "createdAt": 1767265200000,
+      "buildingAt": 1767265204000,
+      "ready": 1767265239000,
+      "creator": {
+        "uid": "user_example_01",
+        "username": "example-dev"
+      },
+      "meta": {
+        "githubCommitSha": "0123456789abcdef0123456789abcdef01234567",
+        "githubCommitMessage": "Initial shop release",
+        "githubCommitRef": "main"
+      }
+    }
+  ],
+  "pagination": {
+    "count": 3,
+    "next": null,
+    "prev": null
+  }
+}
