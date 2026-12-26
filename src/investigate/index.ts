@@ -1,6 +1,8 @@
 // Public entry point for investigating incidents via T3 Code.
 export {
   createInvestigator,
+  DEFAULT_CLAUDE_MODEL,
+  DEFAULT_CLAUDE_PROVIDER,
   DEFAULT_INVESTIGATE_TIMEOUT_MS,
   investigator,
   runT3Command,

@@ -55,6 +55,11 @@ describe("checkForbiddenPath", () => {
       ["vercel.json", /deployment settings/i],
       ["practice-app/vercel.json", /deployment settings/i],
       ["VERCEL.JSON", /deployment settings/i],
+      ["vercel.ts", /deployment settings/i],
+      ["practice-app/vercel.ts", /deployment settings/i],
+      ["vercel.mts", /deployment settings/i],
+      ["vercel.mjs", /deployment settings/i],
+      ["vercel.toml", /deployment settings/i],
       [".vercel/project.json", /deployment settings/i],
       ["practice-app/.vercelignore", /deployment settings/i],
       ["Dockerfile", /deployment settings/i],
@@ -124,7 +129,8 @@ describe("verifyFixBranch", () => {
   test("rejects branches that touch CI, deployment settings, secrets, or evidence", () => {
     const cases: [string, string, RegExp][] = [
       ["fix/ci", ".github/workflows/ci.yml", /CI configuration/i],
-      ["fix/vercel", "practice-app/vercel.json", /deployment settings/i],
+      ["fix/vercel-json", "practice-app/vercel.json", /deployment settings/i],
+      ["fix/vercel-ts", "vercel.ts", /deployment settings/i],
       ["fix/env", ".env.local", /secrets or environment/i],
       ["fix/evidence", EVIDENCE_FILENAME, /evidence file/i],
     ];

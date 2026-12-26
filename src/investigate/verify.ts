@@ -9,6 +9,13 @@ export type PathCheckResult = { ok: true } | { ok: false; reason: string };
 
 const DEPLOYMENT_FILES = new Set([
   "vercel.json",
+  "vercel.ts",
+  "vercel.mts",
+  "vercel.cts",
+  "vercel.js",
+  "vercel.mjs",
+  "vercel.cjs",
+  "vercel.toml",
   ".vercelignore",
   "now.json",
   ".nowignore",
