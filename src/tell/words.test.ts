@@ -151,10 +151,53 @@ describe("tellWords (live wording)", () => {
     // Critical fields in fix_ready and failed are never truncated away.
     const fixText = tellWords("fix_ready", incident);
     assert.ok(fixText.includes("https://practice-shop-fix.vercel.app"));
+    assert.ok(fixText.includes("Why: "));
+    assert.ok(fixText.includes("Fix: "));
     assert.ok(fixText.includes("npm run approve practice-shop-20261226135849-a1b2"));
 
     const failedText = tellWords("failed", incident, huge);
     assert.ok(failedText.includes("ID: practice-shop-20261226135849-a1b2"));
+  });
+
+  test("keeps cause, fix, approve command, and length cap when preview URL is very long", () => {
+    const longUrl = `https://${"a".repeat(288)}.vercel.app`;
+    assert.equal(longUrl.length, 307);
+
+    const incident = makeIncident({ previewUrl: longUrl });
+    const text = tellWords("fix_ready", incident);
+
+    assert.ok(text.length <= MAX_TEXT_LENGTH, `expected <= ${MAX_TEXT_LENGTH}, got ${text.length}`);
+    assert.match(text, /Why: Checkout reads a setting that was renamed\./);
+    assert.match(text, /Fix: Reads the renamed setting in checkout\./);
+    assert.match(text, /Preview: see npm run incidents practice-shop-20261226135849-a1b2/);
+    assert.match(text, /Approve: npm run approve practice-shop-20261226135849-a1b2/);
+    assert.ok(!text.includes(longUrl), "oversized preview URL should not blow past the lock-screen limit");
+
+    // Also holds when cause and changes are huge at the same time.
+    const huge = "very long diagnosis detail ".repeat(30);
+    const hugeIncident = makeIncident({
+      previewUrl: longUrl,
+      diagnosis: {
+        cause: huge,
+        evidence: [],
+        outcome: "fixed",
+        branch: "fix/big",
+        changes: huge,
+      },
+    });
+    const hugeText = tellWords("fix_ready", hugeIncident);
+    assert.ok(hugeText.length <= MAX_TEXT_LENGTH, `expected <= ${MAX_TEXT_LENGTH}, got ${hugeText.length}`);
+    assert.match(hugeText, /Why: /);
+    assert.match(hugeText, /Fix: /);
+    assert.match(hugeText, /Approve: npm run approve practice-shop-20261226135849-a1b2/);
+
+    // And in dry-run mode with a long non-placeholder URL.
+    const dryText = createWords({ dryRun: true })("fix_ready", incident);
+    assert.ok(dryText.length <= MAX_TEXT_LENGTH, `expected <= ${MAX_TEXT_LENGTH}, got ${dryText.length}`);
+    assert.match(dryText, /^\[Dry run\] /);
+    assert.match(dryText, /Why: Checkout reads a setting that was renamed\./);
+    assert.match(dryText, /Fix: Reads the renamed setting in checkout\./);
+    assert.match(dryText, /Nothing changed on Vercel\./);
   });
 });
 

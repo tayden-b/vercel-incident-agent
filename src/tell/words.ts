@@ -53,6 +53,10 @@ function formatRolledBack(prefix: string, project: string, incident: Incident, d
   );
 }
 
+// Minimum text space reserved per variable field (Why / Fix) before replacing
+// an unusually long preview URL with a pointer to `npm run incidents`.
+const MIN_FIELD_CHARS = 24;
+
 function formatFixReady(
   prefix: string,
   project: string,
@@ -67,21 +71,43 @@ function formatFixReady(
   const changes = ensureSentence(cleanInline(incident.diagnosis?.changes));
   const previewUrl = cleanInline(incident.previewUrl);
 
-  const tail: string[] = [];
-  if (dryRun) {
-    if (previewUrl && !isPlaceholderPreviewUrl(previewUrl)) {
-      tail.push(`Preview: ${previewUrl}`);
-    }
-    tail.push(`Nothing changed on Vercel. Approve: npm run approve ${id}`);
-  } else {
-    if (previewUrl) tail.push(`Preview: ${previewUrl}`);
-    tail.push(`Approve: npm run approve ${id}`);
-  }
-
   const variable: { prefix: string; text: string }[] = [{ prefix: "Why: ", text: cause }];
   if (changes) variable.push({ prefix: "Fix: ", text: changes });
 
+  const approveLine = dryRun
+    ? `Nothing changed on Vercel. Approve: npm run approve ${id}`
+    : `Approve: npm run approve ${id}`;
+
+  const showPreview = Boolean(previewUrl) && (!dryRun || !isPlaceholderPreviewUrl(previewUrl));
+  const tail: string[] = [];
+  if (showPreview) {
+    const previewLine = `Preview: ${previewUrl}`;
+    if (fitsWithDetails([head], variable, [previewLine, approveLine])) {
+      tail.push(previewLine);
+    } else {
+      tail.push(id ? `Preview: see npm run incidents ${id}` : "Preview: see npm run incidents");
+    }
+  }
+  tail.push(approveLine);
+
   return assembleWithBudget([head], variable, tail);
+}
+
+// Checks whether fixed lines leave enough room inside MAX_TEXT_LENGTH to keep
+// every detail line readable instead of squeezing out the cause or fix.
+function fitsWithDetails(
+  headLines: string[],
+  variableLines: { prefix: string; text: string }[],
+  tailLines: string[],
+): boolean {
+  const fixedChars =
+    headLines.reduce((sum, line) => sum + line.length, 0)
+    + tailLines.reduce((sum, line) => sum + line.length, 0);
+  const minNewlines = Math.max(0, headLines.length + tailLines.length - 1);
+  const minVariableChars = variableLines
+    .filter((item) => item.text.length > 0)
+    .reduce((sum, item) => sum + item.prefix.length + Math.min(item.text.length, MIN_FIELD_CHARS) + 1, 0);
+  return fixedChars + minNewlines + minVariableChars <= MAX_TEXT_LENGTH;
 }
 
 function formatNeedsPerson(
@@ -110,10 +136,10 @@ function formatNeedsPerson(
 }
 
 function formatShipped(prefix: string, project: string, dryRun: boolean): string {
-  if (dryRun) {
-    return `${prefix}${project}: check finished.\nNothing changed on Vercel. No new problems in ${WATCH_MINUTES} minutes.`;
-  }
-  return `${project}: shipped and healthy.\nThe fix is live and nothing broke in ${WATCH_MINUTES} minutes.`;
+  const text = dryRun
+    ? `${prefix}${project}: check finished.\nNothing changed on Vercel. No new problems in ${WATCH_MINUTES} minutes.`
+    : `${project}: shipped and healthy.\nThe fix is live and nothing broke in ${WATCH_MINUTES} minutes.`;
+  return text.length <= MAX_TEXT_LENGTH ? text : clipText(text, MAX_TEXT_LENGTH);
 }
 
 function formatFailed(
@@ -157,7 +183,8 @@ function assembleWithBudget(
   let remaining = MAX_TEXT_LENGTH - fixedChars - minNewlines;
 
   if (remaining <= 0 || nonEmptyVars.length === 0) {
-    return [...headLines, ...tailLines].join("\n");
+    const fixedOnly = [...headLines, ...tailLines].join("\n");
+    return fixedOnly.length <= MAX_TEXT_LENGTH ? fixedOnly : clipText(fixedOnly, MAX_TEXT_LENGTH);
   }
 
   // Drop lower-priority variable lines from the end if there isn't enough room for all of them.
@@ -171,7 +198,8 @@ function assembleWithBudget(
   const overhead = kept.reduce((sum, item) => sum + item.prefix.length + 1, 0);
   let textBudget = remaining - overhead;
   if (textBudget < 8) {
-    return [...headLines, ...tailLines].join("\n");
+    const fixedOnly = [...headLines, ...tailLines].join("\n");
+    return fixedOnly.length <= MAX_TEXT_LENGTH ? fixedOnly : clipText(fixedOnly, MAX_TEXT_LENGTH);
   }
 
   const budgets = allocateBudgets(
