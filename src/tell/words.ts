@@ -10,6 +10,8 @@ export const MAX_TEXT_LENGTH = 320;
 export type WordsOptions = {
   // When true, every text says it's a dry run and never claims Vercel was changed.
   dryRun?: boolean;
+  // The page with the Approve button. Without one, texts give the Mac command.
+  approvePage?: string;
 };
 
 export function createWords(options: WordsOptions = {}): Words {
@@ -23,7 +25,7 @@ export function createWords(options: WordsOptions = {}): Words {
       case "rolled_back":
         return formatRolledBack(prefix, project, incident, dryRun);
       case "fix_ready":
-        return formatFixReady(prefix, project, id, incident, dryRun);
+        return formatFixReady(prefix, project, id, incident, dryRun, options.approvePage);
       case "needs_person":
         return formatNeedsPerson(prefix, project, incident, note, dryRun);
       case "shipped":
@@ -63,6 +65,7 @@ function formatFixReady(
   id: string,
   incident: Incident,
   dryRun: boolean,
+  approvePage: string | undefined,
 ): string {
   const head = `${prefix}${project}: fix ready.`;
   const cause = ensureSentence(
@@ -74,9 +77,8 @@ function formatFixReady(
   const variable: { prefix: string; text: string }[] = [{ prefix: "Why: ", text: cause }];
   if (changes) variable.push({ prefix: "Fix: ", text: changes });
 
-  const approveLine = dryRun
-    ? `Nothing changed on Vercel. Approve: npm run approve ${id}`
-    : `Approve: npm run approve ${id}`;
+  const approve = `Approve: ${approvePage ?? `npm run approve ${id}`}`;
+  const approveLine = dryRun ? `Nothing changed on Vercel. ${approve}` : approve;
 
   const showPreview = Boolean(previewUrl) && (!dryRun || !isPlaceholderPreviewUrl(previewUrl));
   const tail: string[] = [];
