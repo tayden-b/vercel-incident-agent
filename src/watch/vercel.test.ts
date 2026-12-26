@@ -330,6 +330,27 @@ describe("VercelReader.errorLogs", () => {
     );
   });
 
+  // Seen on real Vercel: a function that couldn't load one of its files.
+  test("finds a crash that Vercel logs as info, and counts each request once", async () => {
+    const row = (id: string, level: string, message: string) => JSON.stringify({
+      id, timestamp: 1767268850000, deploymentId: "dpl_live", level, message, requestMethod: "POST",
+      requestPath: "/api/charge", responseStatusCode: 500, logs: [{ level, message }],
+    });
+    const logged = row("req_logged", "error", "Checkout failed");
+    const crash = row("req_crash", "info", "Error [ERR_MODULE_NOT_FOUND]: Cannot find module");
+    const { run } = mockRunner(({ args }) => ({
+      stdout: args.includes("--status-code") ? `${logged}\n${crash}` : logged,
+      stderr: "",
+      exitCode: 0,
+    }));
+
+    const logs = await createVercelReader({ run }).errorLogs(project, new Date(1767268800000));
+    assert.deepEqual(logs.map((l) => [l.level, l.message]), [
+      ["error", "Checkout failed"],
+      ["error", "Error [ERR_MODULE_NOT_FOUND]: Cannot find module"],
+    ]);
+  });
+
   test("returns empty list when vercel logs outputs nothing", async () => {
     const reader = createVercelReader({
       run: async () => ({ stdout: "\n", stderr: "", exitCode: 0 }),

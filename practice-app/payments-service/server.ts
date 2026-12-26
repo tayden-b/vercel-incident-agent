@@ -1,7 +1,7 @@
 // The version that runs on this Mac. It reads the status on every request.
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { charge } from "./charge.ts";
+import { charge } from "./charge.js";
 
 const port = Number(process.env.PORT ?? 4010);
 
