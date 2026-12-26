@@ -21,6 +21,20 @@ test("takes private details out", () => {
   assert.equal(scrub("Search is slow: took 118ms at 2026-03-04T05:00:00Z"), "Search is slow: took 118ms at 2026-03-04T05:00:00Z");
 });
 
+test("catches bare numbers, short IPv6 and emails holding a known name", () => {
+  const known = [{ value: "alex", instead: "[user]" }, { value: "acme", instead: "practice-shop" }];
+  const dirty = [
+    "5550100199", "15550100199", "555 010 0199", "2001:db8::1", "::1", "fe80::1%en0", "::ffff:203.0.113.7",
+    "ip:2001:db8::1", "code:de:2001:db8::2.", "[2001:db8::1]:443", "2001:0db8:0000:0000:0000:ff00:0042:8329",
+    "alex@company.example", "alex%40company.example", "sam@acme.example",
+  ];
+  for (const value of dirty) {
+    const clean = scrub(`from ${value} now`, known);
+    assert.doesNotMatch(clean, /555|db8|fe80|ffff|::|ff00|company|acme|sam/, `${value} became ${clean}`);
+  }
+  for (const fine of ["at 12:00:00", "Error: took 118ms", "lib/search.ts:12:5"]) assert.equal(scrub(fine, known), fine);
+});
+
 test("a saved incident becomes a replay with nothing private in it", () => {
   const incident: Incident = {
     id: "acme-20260101-ab12", project: "acme", openedAt: "2026-01-01T12:00:00.000Z", state: "needs_person", attempts: 1,
