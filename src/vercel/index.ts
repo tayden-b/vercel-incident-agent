@@ -2,13 +2,15 @@
 // with the reading half from src/watch/.
 export {
   detectMainBranch,
+  fetchMain,
+  mergeAndPush,
   mergeIntoMain,
-  pushMainIfRemote,
   resolveDeployDir,
   withDetachedWorktree,
+  type MainBranch,
   type MergeResult,
-  type PushResult,
 } from "./git.ts";
+export { isPretend, pretendUrl } from "./dry-run.ts";
 export {
   createVercel,
   DEFAULT_ACTION_TIMEOUT_MS,

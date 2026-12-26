@@ -13,7 +13,8 @@ import {
   type RunCommand,
   type VercelReader,
 } from "../watch/index.ts";
-import { detectMainBranch, mergeIntoMain, pushMainIfRemote, withDetachedWorktree } from "./git.ts";
+import { pretendUrl } from "./dry-run.ts";
+import { fetchMain, mergeAndPush, mergeIntoMain, withDetachedWorktree } from "./git.ts";
 
 export const DEFAULT_DEPLOY_TIMEOUT_MS = 10 * 60_000;
 // Slightly above Vercel CLI's own 3m default timeout for rollback and promote.
@@ -87,7 +88,7 @@ export function createVercel(options: VercelOptions): Vercel {
         );
         return {
           id: "dry-run-preview",
-          url: "https://dry-run-preview.invalid",
+          url: pretendUrl("preview"),
           state: "ready",
           target: "preview",
           createdAt: now().toISOString(),
@@ -137,12 +138,12 @@ export function createVercel(options: VercelOptions): Vercel {
       if (dryRun) {
         const targetBranch = mainBranchOption ?? "the main branch";
         log(
-          `[dry-run] Would merge ${branch} into ${targetBranch} for ${project.name} (and push if a remote is configured), `
+          `[dry-run] Would merge ${branch} into ${targetBranch} for ${project.name} (on the remote's copy, if there's a remote), `
           + `deploy to production (vercel ${deployArgs.join(" ")}), and promote it if it doesn't go live by itself.`,
         );
         return {
           id: "dry-run-ship",
-          url: "https://dry-run-ship.invalid",
+          url: pretendUrl("ship"),
           state: "ready",
           target: "production",
           createdAt: now().toISOString(),
@@ -150,21 +151,13 @@ export function createVercel(options: VercelOptions): Vercel {
         };
       }
 
-      const mainBranch = detectMainBranch(project.path, mainBranchOption);
-      const merged = mergeIntoMain(project.path, branch, mainBranch);
-      const shortSha = merged.commit.slice(0, 7);
-      const mergeNote = `Merged ${branch} into ${mainBranch} (${shortSha})`;
-
-      // Push main when a remote exists so pushes from other checkouts don't undo the fix.
-      let gitNote = mergeNote;
-      try {
-        const pushed = pushMainIfRemote(project.path, mainBranch);
-        if (pushed.pushed) {
-          gitNote = `${mergeNote} and pushed to ${pushed.remote}`;
-        }
-      } catch (error) {
-        throw new Error(`${mergeNote}, but pushing ${mainBranch} failed: ${errorMessage(error)}`);
-      }
+      // With a remote, only the approved fix goes on top of what's already there.
+      const main = fetchMain(project.path, mainBranchOption);
+      const merged = main.remote
+        ? mergeAndPush(project.path, branch, main)
+        : mergeIntoMain(project.path, branch, main.branch);
+      const gitNote = `Merged ${branch} into ${main.branch} (${merged.commit.slice(0, 7)})`
+        + (main.remote ? ` and pushed to ${main.remote}` : "");
 
       // Deploy from a clean detached worktree of the merged main commit so
       // untracked files in project.path never leak into production.
@@ -172,9 +165,10 @@ export function createVercel(options: VercelOptions): Vercel {
       try {
         deployed = await withDetachedWorktree(project.path, merged.commit, project.root, async (deployDir, commit) => {
           const result = await run("vercel", deployArgs, { cwd: deployDir, timeoutMs: deployTimeoutMs });
+          // A failed build is an answer, not an error: the loop tries again.
           return parseDeployResult(result, {
             label: "vercel deploy --prod",
-            allowFailedBuild: false,
+            allowFailedBuild: true,
             commit,
             now,
           });
@@ -182,6 +176,8 @@ export function createVercel(options: VercelOptions): Vercel {
       } catch (error) {
         throw new Error(`${gitNote}, but deploying to production failed: ${errorMessage(error)}`);
       }
+
+      if (deployed.state === "failed") return { ...deployed, target: "production", live: false };
 
       // Wait for the build to finish if `vercel deploy --prod` returned while
       // still building, because after a rollback a newly ready build will not
@@ -193,6 +189,8 @@ export function createVercel(options: VercelOptions): Vercel {
         gitNote,
         { deployTimeoutMs, pollIntervalMs, sleep },
       );
+
+      if (readyDeployment.state === "failed") return { ...readyDeployment, target: "production", live: false };
 
       if (isLive) {
         return { ...readyDeployment, target: "production", live: true };
@@ -249,10 +247,10 @@ export function createVercel(options: VercelOptions): Vercel {
         log(`[dry-run] Would roll back ${project.name} to ${targetId}: vercel ${args.join(" ")}`);
         const existing = deployments.find((d) => d.id === targetId);
         return existing
-          ? { ...existing, live: false }
+          ? { ...existing, url: pretendUrl("rollback"), live: false }
           : {
               id: targetId,
-              url: project.url,
+              url: pretendUrl("rollback"),
               state: "ready",
               target: "production",
               createdAt: now().toISOString(),
@@ -328,10 +326,7 @@ async function waitForReadyAndCheckLive(
 
     const found = list.find((d) => d.id === deployed.id);
     if (found?.state === "failed") {
-      throw new Error(
-        `${gitNote} and started production deployment ${deployed.id} (${deployed.url}), `
-        + "but the production build failed.",
-      );
+      return { readyDeployment: { ...deployed, state: "failed" }, isLive: false };
     }
     if (found?.state === "ready") {
       return {

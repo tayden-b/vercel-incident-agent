@@ -335,6 +335,47 @@ test("a restart during the page checks doesn't deploy the preview again", async 
   assert.equal(w.vercel.calls.filter((c) => c.startsWith("preview")).length, 1);
 });
 
+describe("a preview that can't be checked", () => {
+  const cannot = [
+    { status: 401, detail: "behind Vercel's login" },
+    { status: 0, detail: "could not load page: getaddrinfo ENOTFOUND preview" },
+  ];
+  for (const answer of cannot) {
+    test(`still offers the fix and says so: ${answer.detail}`, async () => {
+      const w = world();
+      w.pages.load = async () => ({ ok: false, ...answer });
+      w.watch.signals = [w.signal()];
+      await w.run();
+      assert.equal(w.only().state, "waiting_for_approval");
+      assert.equal(w.only().attempts, 1);
+      assert.equal(w.investigator.calls, 1);
+      assert.match(w.messenger.sent.at(-2)!, /fix ready/);
+      assert.match(w.messenger.sent.at(-1)!, /preview couldn't be opened/);
+    });
+  }
+
+  for (const detail of ["timed out after 10s", "could not load page: redirect count exceeded"]) {
+    test(`isn't the same as a page that fails: ${detail}`, async () => {
+      const w = world();
+      w.pages.load = async () => ({ ok: false, status: 0, detail });
+      w.watch.signals = [w.signal()];
+      await w.run();
+      assert.equal(w.only().state, "needs_person");
+      assert.equal(w.only().attempts, 2);
+    });
+  }
+
+  test("doesn't hide another page that does fail", async () => {
+    const w = world();
+    w.pages.load = async (url) => url.endsWith("/api/health")
+      ? { ok: false, status: 500, detail: "HTTP 500" }
+      : { ok: false, status: 401, detail: "behind Vercel's login" };
+    w.watch.signals = [w.signal()];
+    await w.run();
+    assert.equal(w.only().state, "needs_person");
+  });
+});
+
 test("texts that can't be sent are kept and sent later", async () => {
   const w = world();
   w.messenger.down = true;

@@ -285,6 +285,61 @@ describe("createInvestigator", () => {
     assert.equal(checkResult.ok, true);
   });
 
+  for (const hasRemote of [false, true]) {
+    const from = hasRemote ? "origin/main, freshly fetched" : "local main";
+    test(`starts from ${from}, not from the branch that's checked out`, async () => {
+      const { dir, project, git } = createTestRepo();
+      let expected = "initial shop checkout";
+      if (hasRemote) {
+        const remote = mkdtempSync(join(tmpdir(), "investigate-origin-"));
+        tempDirs.push(remote);
+        git("clone", "-q", "--bare", dir, remote);
+        git("remote", "add", "origin", remote);
+        git("fetch", "-q", "origin");
+        // A newer commit on the remote that this repo hasn't seen yet.
+        const tree = git("-C", remote, "rev-parse", "main^{tree}").trim();
+        const newer = git("-C", remote, "commit-tree", tree, "-p", "main", "-m", "pushed by someone else").trim();
+        git("-C", remote, "update-ref", "refs/heads/main", newer);
+        expected = "pushed by someone else";
+        writeRepoFile(dir, "unpushed.txt", "not deployed\n");
+        git("add", ".");
+        git("commit", "-q", "-m", "unpushed work on main");
+      }
+      git("checkout", "-q", "-b", "wip");
+      writeRepoFile(dir, "wip.txt", "half-finished\n");
+      git("add", ".");
+      git("commit", "-q", "-m", "work in progress");
+
+      let subjects: string[] = [];
+      let sawOthers = true;
+      const fakeT3 = createFakeT3(async (_args, options) => {
+        const evidence = JSON.parse(readFileSync(join(options.cwd, EVIDENCE_FILENAME), "utf8")) as CollectedEvidence;
+        subjects = evidence.recentCommits.map((c) => c.subject);
+        sawOthers = existsSync(join(options.cwd, "wip.txt")) || existsSync(join(options.cwd, "unpushed.txt"));
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            threadId: "thr",
+            output: {
+              cause: "An outside service is down.",
+              evidence: [{ source: "logs", detail: "timeouts" }],
+              outcome: "needs_person",
+              branch: null,
+              changes: null,
+              forPerson: "Wait for it.",
+            },
+          }),
+        };
+      });
+      await createInvestigator({ run: fakeT3.run }).investigate(project, sampleIncident());
+
+      assert.equal(subjects[0], expected);
+      assert.equal(sawOthers, false);
+      assert.equal(git("branch", "--show-current").trim(), "wip");
+    });
+  }
+
   test("handles a log line that tries to give Claude an order strictly as text", async () => {
     const { project, git } = createTestRepo();
     const order =
