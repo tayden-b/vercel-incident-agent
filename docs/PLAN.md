@@ -21,7 +21,7 @@ Some problems have no code fix, such as an expired key or another company's outa
 ## Decisions
 
 - **It runs on a Mac, on its owner's own Claude subscription.** Claude is started through T3 Code's `t3 thread start` command, in its own worktree, with a fixed answer shape. A background job can't reliably read Claude's login by itself, and T3 can. There's no API key.
-- **It asks Vercel; Vercel doesn't call it.** Webhooks, alerts and log drains need a paid plan. The free plan keeps logs for one hour, so save what you read. It can only roll back to the version just before, so a rollback Vercel refuses goes to the person.
+- **It asks Vercel; Vercel doesn't call it.** Webhooks, alerts and log drains need a paid plan. The free plan keeps logs for one hour, so save what you read. It can only roll back to the version just before. Tried for real on 26 December 2026: after a failed fix that's the broken release, but promoting the older healthy version works, so `rollBack` does that. A refusal for any other reason goes to the person.
 - **Claude proposes, the script acts.** Only code in `src/vercel/` may deploy, roll back or ship, and only after `src/rules.ts` allows it.
 - **Rollbacks are automatic. Every code fix waits for a person.**
 - **It never changes environment variables, databases or billing.** It tells the person what to change.

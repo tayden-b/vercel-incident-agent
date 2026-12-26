@@ -265,7 +265,17 @@ export function createVercel(options: VercelOptions): Vercel {
         timeoutMs: actionTimeoutMs,
       });
       if (result.exitCode !== 0) {
-        throw cliError(`vercel rollback ${targetId}`, result);
+        // The free plan only rolls back to the newest build before the live one. When
+        // our own fix failed, that's the broken release. It lets you promote any older
+        // build, which puts the same version live.
+        if (!/rollback further than the previous/i.test(result.stderr + result.stdout)) {
+          throw cliError(`vercel rollback ${targetId}`, result);
+        }
+        const promoted = await run("vercel", ["promote", targetId, "--yes", "--non-interactive", ...scopeArgs()], {
+          cwd: projectCwd(project),
+          timeoutMs: actionTimeoutMs,
+        });
+        if (promoted.exitCode !== 0) throw cliError(`vercel promote ${targetId}`, promoted);
       }
 
       const after = await reader.deployments(project);

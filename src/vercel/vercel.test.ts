@@ -1202,7 +1202,7 @@ describe("createVercel.rollBack", () => {
     }
   });
 
-  test("fails when vercel refuses the rollback (e.g. Hobby plan) or leaves another deployment live", async () => {
+  test("promotes the version when the free plan refuses the rollback, and fails on any other refusal", async () => {
     const clock = new Clock();
     const deployments: Deployment[] = [
       makeDeployment("dpl_bad", clock.ago(5), { live: true }),
@@ -1218,18 +1218,33 @@ describe("createVercel.rollBack", () => {
     };
     const { store, cleanup } = makeStore([investigatingIncident("dpl_bad", clock.ago(1))]);
     try {
-      const hobbyRefused = createVercel({
-        store,
-        reader: makeReader(() => deployments),
-        dryRun: false,
-        run: async () => ({
-          stdout: "",
-          stderr: "Error: To rollback further than the previous production deployment, upgrade to Pro.",
-          exitCode: 1,
-        }),
-        now: clock.now,
-      });
-      await assert.rejects(() => hobbyRefused.rollBack(project, "dpl_prev"), /upgrade to Pro/);
+      // What the free plan really answers when our own fix failed.
+      const refusal = "Error: To rollback further than the previous production deployment, upgrade to pro. (402)";
+      const refusing = (stderr: string, promoteExit: number) => {
+        let live = "dpl_bad";
+        const commands: string[] = [];
+        const vercel = createVercel({
+          store,
+          reader: makeReader(() => deployments.map((d) => ({ ...d, live: d.id === live }))),
+          dryRun: false,
+          run: async (_command, args) => {
+            commands.push(args.slice(0, 2).join(" "));
+            if (args[0] === "rollback") return { stdout: "", stderr, exitCode: 1 };
+            if (promoteExit === 0) live = args[1]!;
+            return { stdout: "", stderr: "promote refused", exitCode: promoteExit };
+          },
+          now: clock.now,
+        });
+        return { vercel, commands };
+      };
+      const free = refusing(refusal, 0);
+      assert.equal((await free.vercel.rollBack(project, "dpl_prev")).id, "dpl_prev");
+      assert.deepEqual(free.commands, ["rollback dpl_prev", "promote dpl_prev"]);
+      await assert.rejects(() => refusing(refusal, 1).vercel.rollBack(project, "dpl_prev"), /promote refused/);
+
+      const other = refusing("Error: Another rollback is in progress. (409)", 0);
+      await assert.rejects(() => other.vercel.rollBack(project, "dpl_prev"), /in progress/);
+      assert.deepEqual(other.commands, ["rollback dpl_prev"]);
 
       // CLI exited 0, but the live deployment did NOT actually become dpl_prev.
       const wrongLive = createVercel({
