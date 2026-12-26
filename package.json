@@ -9,7 +9,10 @@
   "scripts": {
     "typecheck": "tsc",
     "test": "node --test \"src/**/*.test.ts\"",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "incidents": "node src/tell/cli.ts list",
+    "approve": "node src/tell/cli.ts approve",
+    "reject": "node src/tell/cli.ts reject"
   },
   "devDependencies": {
     "@types/node": "^24",
