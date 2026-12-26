@@ -425,7 +425,7 @@ async function watchFix(deps: Deps, project: Project, incident: StoredIncident, 
     deps.store.save(incident);
     try {
       incident.rolledBackTo = (await deps.vercel.rollBack(project, allowed.to)).id;
-      outcome = "I rolled it back.";
+      outcome = "I rolled it back. Its code is still in the main branch.";
     } catch (error) {
       giveUp(deps, incident, `The fix didn't work and rolling back failed: ${message(error)}`);
       return true;
