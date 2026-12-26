@@ -38,10 +38,12 @@ You need a Mac with Node 24, the `vercel` command signed in, [T3 Code](https://t
 cp incident.config.example.json incident.config.json   # your number and projects; stays off Git
 npm start                    # a dry run, until you set "dryRun": false
 npm run incidents            # what's open
-npm run approve <id>         # or: npm run reject <id>
+npm run approve <id>         # or: npm run reject <id>, or use the approval page
 node scripts/install.ts      # keep it running in the background
 node scripts/uninstall.ts
 ```
+
+To approve from your phone, set up the [approval page](approve-page/README.md). It hasn't been deployed or tried for real yet. Without it, delete `approvePage` from your settings.
 
 To try it on something safe, deploy the [practice shop](practice-app/README.md).
 

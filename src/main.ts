@@ -9,6 +9,7 @@ import { runChecks } from "./checks.ts";
 import { readConfig } from "./config.ts";
 import { createInvestigator } from "./investigate/index.ts";
 import { tick, type Deps } from "./loop.ts";
+import { createPhone } from "./phone/index.ts";
 import { Store } from "./store.ts";
 import { createMessenger, createWords } from "./tell/index.ts";
 import { createVercel } from "./vercel/index.ts";
@@ -36,7 +37,15 @@ export async function start(options: Options = {}): Promise<void> {
   const log = options.log ?? ((line: string) => console.log(line));
   const unlock = lockOneCopy(dataDir);
   try {
-    const deps = realParts(new Store(dataDir));
+    const store = new Store(dataDir);
+    const deps = realParts(store);
+    const phone = config.approvePage
+      && createPhone({ ...config.approvePage, store, dryRun: config.dryRun, log, fetch: options.fetch });
+    if (phone) {
+      // Update the page before each text, so what it mentions is already there.
+      const { messenger } = deps;
+      deps.messenger = { send: async (text) => (await phone.sync(), messenger.send(text)) };
+    }
     log(`Watching ${config.projects.map((p) => p.name).join(", ")}.`
       + (config.dryRun ? " Dry run: nothing on Vercel will change." : " Live: rollbacks and approved fixes are real."));
 
@@ -45,12 +54,14 @@ export async function start(options: Options = {}): Promise<void> {
       ?? ((ms: number) => delay(ms, undefined, { signal: options.stop }).catch(() => {}));
     while (!options.stop?.aborted) {
       const started = Date.now();
+      await phone?.sync(); // pick up answers given on the phone
       try {
         await tick(deps);
       } catch (error) {
         // One bad round mustn't end the watching.
         console.error(`The round failed: ${error instanceof Error ? error.message : String(error)}`);
       }
+      await phone?.sync(); // show what the round changed
       if (options.stop?.aborted) break;
       await wait(Math.max(0, ROUND_MS - (Date.now() - started)));
     }
@@ -75,7 +86,7 @@ export async function start(options: Options = {}): Promise<void> {
       messenger: parts.messenger ?? createMessenger({ configFile }),
       watch: parts.watch ?? createWatch({ vercel, pages, sleep }),
       runChecks: parts.runChecks ?? runChecks,
-      words: createWords({ dryRun }),
+      words: createWords({ dryRun, approvePage: config.approvePage?.url }),
     };
   }
 }

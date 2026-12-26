@@ -1,6 +1,10 @@
 {
   "phoneNumber": "+15555550100",
   "dryRun": true,
+  "approvePage": {
+    "url": "https://your-approval-page.example.com",
+    "bypassSecret": "from-the-page-projects-settings"
+  },
   "projects": [
     {
       "name": "practice-shop",

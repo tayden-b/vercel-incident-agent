@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { FakeInvestigator, FakeMessenger, FakeWatch, fixedDiagnosis } from "./fakes.ts";
 import { lockOneCopy, ROUND_MS, start, type Options } from "./main.ts";
+import { Store } from "./store.ts";
 import type { RunCommand } from "./watch/index.ts";
 
 function setUp(t: TestContext, dryRun: boolean) {
@@ -123,4 +124,46 @@ test("a second copy refuses to start", async (t) => {
 
   unlock();
   lockOneCopy(options.dataDir)();
+});
+
+test("with an approval page, an answer given there ships the fix, and the text points to the page", async (t) => {
+  const options = setUp(t, true);
+  const settings = JSON.parse(readFileSync(options.configFile, "utf8"));
+  settings.approvePage = { url: "https://approve.example", bypassSecret: "s" };
+  writeFileSync(options.configFile, JSON.stringify(settings));
+
+  // The page, played by a few lines: it approves whatever is waiting.
+  const page = (async (url: string, init?: RequestInit) => {
+    assert.equal(url, "https://approve.example");
+    if (init?.method !== "POST") return new Response("", { status: 401, headers: { "set-cookie": "_vercel_sso_nonce=1" } });
+    const { incidents } = JSON.parse(init.body as string);
+    const answers = incidents
+      .filter((i: { state: string }) => i.state === "waiting_for_approval")
+      .map((i: { id: string; attempts: number }) => (
+        { id: i.id, attempt: i.attempts, answer: "approve", at: new Date().toISOString() }
+      ));
+    return Response.json({ answers });
+  }) as unknown as typeof fetch;
+
+  const { run } = fakeCli();
+  const messenger = new FakeMessenger();
+  const at = new Date().toISOString();
+  const watch = new FakeWatch();
+  watch.signals = [{ project: "shop", kind: "page_down", key: "k", summary: "The home page is down.", seenAt: at, logs: [] }];
+  const investigator = new FakeInvestigator();
+  investigator.answers = [fixedDiagnosis];
+  await rounds(3, {
+    ...options,
+    run,
+    fetch: page,
+    parts: {
+      watch: (p, since) => watch.watch(p, since), messenger, investigator,
+      runChecks: async () => ({ ok: true, detail: "" }),
+    },
+  });
+
+  const incident = new Store(options.dataDir).list()[0]!;
+  assert.equal(incident.state, "resolved");
+  assert.ok(incident.timeline.some((entry) => entry.text === "Approved."));
+  assert.ok(messenger.sent.some((text) => text.includes("Approve: https://approve.example")), messenger.sent.join("\n"));
 });
