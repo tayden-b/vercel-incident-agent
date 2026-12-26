@@ -1,0 +1,11 @@
+{
+  "name": "public-site",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "devDependencies": {
+    "@types/node": "^24"
+  }
+}
