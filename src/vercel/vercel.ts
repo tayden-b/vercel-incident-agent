@@ -99,6 +99,13 @@ export function createVercel(options: VercelOptions): Vercel {
       }
 
       return withDetachedWorktree(project.path, `refs/heads/${branch}`, project.root, async (deployDir, commit) => {
+        // The CLI would run such a file here, with your Vercel login, along with
+        // whatever it imports from the fix branch.
+        const program = ["ts", "mts", "cts", "js", "mjs", "cjs"].map((end) => `vercel.${end}`)
+          .find((name) => existsSync(join(deployDir, name)));
+        if (program) {
+          throw new Error(`Refused to preview "${branch}": ${program} would run on this Mac. Use vercel.json instead.`);
+        }
         const result = await run("vercel", args, { cwd: deployDir, timeoutMs: deployTimeoutMs });
         const deployment = parseDeployResult(result, {
           label: "vercel deploy (preview)",

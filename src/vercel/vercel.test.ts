@@ -312,6 +312,28 @@ describe("createVercel reading half and dry-run defaults", () => {
 });
 
 describe("createVercel.preview", () => {
+  test("refuses a branch with settings the CLI would run here, and runs no hooks", async () => {
+    const repo = createTestRepo();
+    try {
+      const planted = join(repo.dir, "hook-ran");
+      mkdirSync(join(repo.dir, ".git", "hooks"), { recursive: true });
+      writeFileSync(join(repo.dir, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch "${planted}"\n`, { mode: 0o755 });
+      git(repo.dir, "-c", "core.hooksPath=/dev/null", "checkout", "-q", "fix/checkout-env");
+      writeFileSync(join(repo.dir, "vercel.ts"), "export default {};\n");
+      git(repo.dir, "add", "vercel.ts");
+      git(repo.dir, "commit", "-q", "-m", "settings as a program");
+      git(repo.dir, "-c", "core.hooksPath=/dev/null", "checkout", "-q", "wip/other-work");
+      rmSync(planted, { force: true });
+      const { run, calls } = mockRunner(() => ({ exitCode: 0, stdout: "", stderr: "" }));
+      const vercel = createVercel({ store: new Store(makeTempDir("incident-store-")), run, dryRun: false, log: () => {} });
+      await assert.rejects(() => vercel.preview(repo.project, "fix/checkout-env"), /vercel\.ts would run on this Mac/);
+      assert.equal(calls.length, 0);
+      assert.equal(existsSync(planted), false);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
   test("deploys the fix branch from a clean worktree (respecting project.root) and cleans up", async () => {
     const repo = createTestRepo({ root: "practice-app" });
     const { store, cleanup: cleanupStore } = makeStore();

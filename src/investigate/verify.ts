@@ -182,6 +182,12 @@ export function verifyFixBranch(
     }
   }
 
+  // A link could point anywhere on this Mac, and a preview might upload what's there.
+  const modes = git("log", "-m", "--raw", "--no-renames", "--no-abbrev", "--pretty=format:", "-z", `${baseCommit}..${ref}`);
+  if (/(^|\0|\n):\d{6} (120000|160000) /.test(modes)) {
+    throw new Error(`Refused fix branch "${branch}": it adds a link or a submodule.`);
+  }
+
   // Only fetch patch text for files whose diff actually mentions a private key header.
   const suspectKeyFiles = splitNullPaths(
     git("log", "-m", "--name-only", "--pretty=format:", "-z", "-G", PRIVATE_KEY_PATTERN, `${baseCommit}..${ref}`),

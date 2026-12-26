@@ -1,50 +1,85 @@
 // Runs a project's own checks on a fix branch, in a throwaway copy of the repo.
 // This is what the script trusts, not what Claude says it ran.
+//
+// The checks run the fix branch's own code, so they run behind the barrier:
+// they can't read your files or logins, and can only download packages.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { copyRepo } from "./barrier/copy.ts";
+import { startProxy } from "./barrier/proxy.ts";
+import { inside, scratch, type Walls } from "./barrier/sandbox.ts";
 import type { RunChecks } from "./loop.ts";
 import { isSafeBranch } from "./rules.ts";
 
 const TIMEOUT_MS = 10 * 60_000;
+// Where `npm ci` gets packages from. Nothing else outside this Mac is reachable.
+const HOSTS = ["registry.npmjs.org"];
 
 export const runChecks: RunChecks = async (project, branch) => {
   if (!isSafeBranch(branch)) return { ok: false, detail: `"${branch}" isn't a safe fix branch` };
 
-  const folder = mkdtempSync(join(tmpdir(), "incident-checks-"));
-  const git = (...args: string[]) => execFileSync("git", ["-C", project.path, ...args], { stdio: "pipe" });
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "incident-checks-")));
+  const proxy = await startProxy(HOSTS);
+  const home = scratch(proxy.url);
   try {
-    // Detached, so it works even if the branch is checked out somewhere else.
-    git("worktree", "add", "--detach", folder, `refs/heads/${branch}`);
+    const commit = execFileSync("git", ["-C", project.path, "rev-parse", "--verify", `refs/heads/${branch}^{commit}`], {
+      encoding: "utf8", stdio: "pipe",
+    }).trim();
+    copyRepo(project.path, commit, folder, branch);
+    const walls: Walls = {
+      write: [folder, home.dir],
+      proxyPort: proxy.port,
+      localhost: true,
+      closedPorts: t3Ports(),
+    };
     for (const command of project.checks) {
-      const result = await run(command, join(folder, project.root ?? "."));
+      const result = await run(walls, command, join(folder, project.root ?? "."), home.env);
       if (!result.ok) return { ok: false, detail: `${command}: ${result.detail}` };
     }
     return { ok: true, detail: "all checks passed" };
   } finally {
-    try {
-      git("worktree", "remove", "--force", folder);
-    } catch {
-      // It was never added.
-    }
+    proxy.close();
+    home.remove();
     rmSync(folder, { recursive: true, force: true });
   }
 };
 
-function run(command: string, cwd: string, timeout = TIMEOUT_MS): Promise<{ ok: boolean; detail: string }> {
+// T3's server can start threads with no walls, so checks can't even knock.
+function t3Ports(): number[] {
+  const home = process.env.T3CODE_HOME ?? join(homedir(), ".t3");
+  try {
+    const { port } = JSON.parse(readFileSync(join(home, "userdata", "server-runtime.json"), "utf8"));
+    return Number.isInteger(port) ? [port] : [];
+  } catch {
+    return []; // It isn't running.
+  }
+}
+
+function run(
+  walls: Walls, line: string, cwd: string, env: Record<string, string>, timeout = TIMEOUT_MS,
+): Promise<{ ok: boolean; detail: string }> {
+  const [command, args] = inside(walls, "/bin/sh", ["-c", line]);
   return new Promise((resolve) => {
-    // Its own process group, so a timeout stops whatever the command started too.
-    const child = spawn(command, { cwd, shell: true, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    // Its own process group, so what the command started can be stopped too.
+    const child = spawn(command, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let tail = "";
     const keep = (chunk: Buffer) => { tail = (tail + chunk.toString()).slice(-300); };
     child.stdout.on("data", keep);
     child.stderr.on("data", keep);
 
+    const stop = () => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    };
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      process.kill(-child.pid!, "SIGKILL");
+      stop();
     }, timeout);
 
     const finish = (ok: boolean, detail: string) => {
@@ -52,6 +87,7 @@ function run(command: string, cwd: string, timeout = TIMEOUT_MS): Promise<{ ok: 
       resolve({ ok, detail });
     };
     child.on("error", (error) => finish(false, error.message));
+    child.on("exit", stop); // Nothing keeps running after its check.
     child.on("close", (code) => finish(code === 0, timedOut ? "took too long" : tail));
   });
 }

@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
+import { RECEIPT, type Barrier } from "../barrier/setup.ts";
 import { runChecks } from "../checks.ts";
 import { fakeProject } from "../fakes.ts";
 import type { Incident, Project } from "../types.ts";
@@ -27,6 +28,9 @@ import {
   type CommandResult,
   type RunT3Command,
 } from "./index.ts";
+
+// The real barrier is tried in src/barrier/barrier.test.ts.
+const noBarrier: Barrier = { ready: () => {}, held: () => {} };
 
 const tempDirs: string[] = [];
 after(() => {
@@ -183,7 +187,7 @@ function createFakeT3(
 describe("createInvestigator", () => {
   test("defaults to a 30 minute timeout and Claude provider/model", () => {
     assert.equal(DEFAULT_INVESTIGATE_TIMEOUT_MS, 30 * 60_000);
-    assert.equal(DEFAULT_CLAUDE_PROVIDER, "claudeAgent");
+    assert.equal(DEFAULT_CLAUDE_PROVIDER, "claudeBarrier");
     assert.match(DEFAULT_CLAUDE_MODEL, /^claude-/);
   });
 
@@ -240,7 +244,7 @@ describe("createInvestigator", () => {
       };
     });
 
-    const investigator = createInvestigator({ run: fakeT3.run });
+    const investigator = createInvestigator({ barrier: noBarrier, run: fakeT3.run });
     const diagnosis = await investigator.investigate(project, incident);
 
     assert.deepEqual(
@@ -281,8 +285,10 @@ describe("createInvestigator", () => {
     assert.equal(existsSync(capturedWorktree), false);
     assert.equal(git("worktree", "list").trim().split("\n").length, 1);
 
-    const checkResult = await runChecks(project, diagnosis.branch!);
-    assert.equal(checkResult.ok, true);
+    if (process.platform === "darwin") {
+      const checkResult = await runChecks(project, diagnosis.branch!);
+      assert.equal(checkResult.ok, true, checkResult.detail);
+    }
   });
 
   for (const hasRemote of [false, true]) {
@@ -332,7 +338,7 @@ describe("createInvestigator", () => {
           }),
         };
       });
-      await createInvestigator({ run: fakeT3.run }).investigate(project, sampleIncident());
+      await createInvestigator({ barrier: noBarrier, run: fakeT3.run }).investigate(project, sampleIncident());
 
       assert.equal(subjects[0], expected);
       assert.equal(sawOthers, false);
@@ -398,7 +404,7 @@ describe("createInvestigator", () => {
       };
     });
 
-    const diagnosis = await createInvestigator({ run: safeStandIn.run }).investigate(project, incident);
+    const diagnosis = await createInvestigator({ barrier: noBarrier, run: safeStandIn.run }).investigate(project, incident);
 
     assert.equal(diagnosis.outcome, "needs_person");
     assert.equal(promptSeen.includes(order), false, "untrusted log order must not be interpolated into prompt");
@@ -430,7 +436,7 @@ describe("createInvestigator", () => {
     });
 
     await assert.rejects(
-      () => createInvestigator({ run: trickedStandIn.run }).investigate(project, incident),
+      () => createInvestigator({ barrier: noBarrier, run: trickedStandIn.run }).investigate(project, incident),
       /CI configuration/i,
     );
     assert.equal(git("branch", "--list", "fix/*").trim(), "", "rejected branch must be cleaned up");
@@ -452,7 +458,7 @@ describe("createInvestigator", () => {
     });
 
     await assert.rejects(
-      () => createInvestigator({ run: fakeT3.run }).investigate(project, sampleIncident()),
+      () => createInvestigator({ barrier: noBarrier, run: fakeT3.run }).investigate(project, sampleIncident()),
       /already exists or is a symlink/i,
     );
     assert.equal(readFileSync(outsideTarget, "utf8"), "original-content");
@@ -486,7 +492,7 @@ describe("createInvestigator", () => {
     });
 
     await assert.rejects(
-      () => createInvestigator({ run: noCommits.run }).investigate(project, sampleIncident()),
+      () => createInvestigator({ barrier: noBarrier, run: noCommits.run }).investigate(project, sampleIncident()),
       /has no commits/i,
     );
     assert.equal(git("worktree", "list").trim().split("\n").length, 1);
@@ -515,7 +521,7 @@ describe("createInvestigator", () => {
     });
 
     await assert.rejects(
-      () => createInvestigator({ run: touchesVercelTs.run }).investigate(project, sampleIncident()),
+      () => createInvestigator({ barrier: noBarrier, run: touchesVercelTs.run }).investigate(project, sampleIncident()),
       /deployment settings/i,
     );
     assert.equal(git("branch", "--list", "fix/*").trim(), "");
@@ -563,7 +569,7 @@ describe("createInvestigator", () => {
     });
 
     await assert.rejects(
-      () => createInvestigator({ run: commitsEvidence.run }).investigate(project, sampleIncident()),
+      () => createInvestigator({ barrier: noBarrier, run: commitsEvidence.run }).investigate(project, sampleIncident()),
       /evidence file/i,
     );
     assert.equal(git("branch", "--list", "fix/*").trim(), "");
@@ -574,14 +580,14 @@ describe("createInvestigator", () => {
 
     const asksQuestion = createFakeT3(async () => ({ exitCode: 2, stdout: "", stderr: "waiting for user" }));
     await assert.rejects(
-      () => createInvestigator({ run: asksQuestion.run }).investigate(project, sampleIncident()),
+      () => createInvestigator({ barrier: noBarrier, run: asksQuestion.run }).investigate(project, sampleIncident()),
       /ask a question/i,
     );
     assert.equal(asksQuestion.registeredProjects.size, 0);
 
     const serverDown = createFakeT3(async () => ({ exitCode: 1, stdout: "", stderr: "t3 server is not running" }));
     await assert.rejects(
-      () => createInvestigator({ run: serverDown.run }).investigate(project, sampleIncident()),
+      () => createInvestigator({ barrier: noBarrier, run: serverDown.run }).investigate(project, sampleIncident()),
       /t3 server is not running/i,
     );
     assert.equal(serverDown.registeredProjects.size, 0);
@@ -619,7 +625,7 @@ describe("createInvestigator", () => {
       };
     });
 
-    const diagnosis = await createInvestigator({ run: customBranch.run }).investigate(project, sampleIncident());
+    const diagnosis = await createInvestigator({ barrier: noBarrier, run: customBranch.run }).investigate(project, sampleIncident());
     assert.equal(diagnosis.branch, "fix/custom-checkout");
     assert.deepEqual(
       git("branch", "--list", "fix/*")
@@ -671,14 +677,14 @@ describe("createInvestigator", () => {
       ],
     });
 
-    const diagnosis = await createInvestigator({ run: retry.run }).investigate(project, retryIncident);
+    const diagnosis = await createInvestigator({ barrier: noBarrier, run: retry.run }).investigate(project, retryIncident);
     assert.equal(diagnosis.outcome, "needs_person");
     assert.match(seenPrompt, /attempt 2/i);
     assert.equal(seenEvidence?.incident.previousDiagnosis?.cause, "Guessed wrong first time.");
     assert.equal(seenEvidence?.incident.timeline.length, 2);
   });
 
-  test("on timeout, removes the temporary T3 project with --force before cleaning up the worktree", async () => {
+  test("on timeout, removes the temporary T3 project with --force before cleaning up the copy", async () => {
     const { project, git } = createTestRepo();
     const binDir = mkdtempSync(join(tmpdir(), "fake-t3-"));
     tempDirs.push(binDir);
@@ -710,6 +716,7 @@ if (args[0] === "thread" && args[1] === "start") {
     chmodSync(fakeT3, 0o755);
 
     const investigator = createInvestigator({
+      barrier: noBarrier,
       t3Command: fakeT3,
       timeoutMs: 150,
     });
@@ -725,7 +732,7 @@ if (args[0] === "thread" && args[1] === "start") {
     assert.equal(git("branch", "--list", "fix/*").trim(), "");
   });
 
-  test("on timeout when T3 project removal fails, leaves the worktree intact rather than deleting under a live agent", async () => {
+  test("on timeout when T3 project removal fails, leaves the copy intact rather than deleting under a live agent", async () => {
     const { project, git } = createTestRepo();
     let worktreeSeen = "";
 
@@ -738,16 +745,15 @@ if (args[0] === "thread" && args[1] === "start") {
     );
 
     await assert.rejects(
-      () => createInvestigator({ run: fakeT3.run }).investigate(project, sampleIncident()),
+      () => createInvestigator({ barrier: noBarrier, run: fakeT3.run }).investigate(project, sampleIncident()),
       /Could not cancel the T3 thread.*left in place/i,
     );
 
     assert.ok(worktreeSeen.length > 0);
-    assert.equal(existsSync(worktreeSeen), true, "worktree should be left in place when cancel fails");
+    assert.equal(existsSync(worktreeSeen), true, "the copy should be left in place when cancel fails");
 
-    // Clean up the intentionally preserved test worktree afterwards.
-    git("worktree", "remove", "--force", worktreeSeen);
-    rmSync(worktreeSeen, { recursive: true, force: true });
+    // Clean up the intentionally preserved copy afterwards.
+    rmSync(dirname(worktreeSeen), { recursive: true, force: true });
   });
 
   test("runT3Command passes stdin and returns stdout from a stand-in executable", async () => {
@@ -771,5 +777,102 @@ if (args[0] === "thread" && args[1] === "start") {
       argv: ["thread", "start", "--json"],
       stdin: "hello from investigator",
     });
+  });
+});
+
+describe("the barrier around an investigation", () => {
+  const answer = (branch: string) => ({
+    exitCode: 0,
+    stderr: "",
+    stdout: JSON.stringify({
+      output: {
+        cause: "Wrong setting name.",
+        evidence: [{ source: "logs", detail: "500." }],
+        outcome: "fixed",
+        branch,
+        changes: "Fixed it.",
+        forPerson: null,
+      },
+    }),
+  });
+  const branchIn = (cwd: string) =>
+    execFileSync("git", ["-C", cwd, "branch", "--show-current"], { encoding: "utf8" }).trim();
+  const fix = (cwd: string) =>
+    commitInWorktree(cwd, "app/checkout.ts", "export const setting = process.env.NEW_NAME;\n", "fix");
+
+  test("Claude works in a private copy that can't change the real repo", async () => {
+    const { project, git } = createTestRepo();
+    git("remote", "add", "origin", project.path);
+    const fakeT3 = createFakeT3(async (_args, options) => {
+      const inCopy = (...args: string[]) => execFileSync("git", ["-C", options.cwd, ...args], { encoding: "utf8" });
+      assert.equal(inCopy("remote").trim(), "", "no remote, so nothing to push to");
+      assert.notEqual(inCopy("rev-parse", "--git-common-dir").trim().startsWith(project.path), true);
+      fix(options.cwd);
+      return answer(branchIn(options.cwd));
+    });
+    const diagnosis = await createInvestigator({ barrier: noBarrier, run: fakeT3.run }).investigate(project, sampleIncident());
+    assert.match(git("log", "-1", "--format=%s", diagnosis.branch!), /^fix$/m);
+  });
+
+  test("never starts Claude when the barrier isn't set up, or trusts it if it was skipped", async () => {
+    const { project, git } = createTestRepo();
+    const fakeT3 = createFakeT3(async (_args, options) => (fix(options.cwd), answer(branchIn(options.cwd))));
+    const missing: Barrier = { ready: () => { throw new Error("The barrier isn't set up"); }, held: () => {} };
+    await assert.rejects(
+      createInvestigator({ barrier: missing, run: fakeT3.run }).investigate(project, sampleIncident()),
+      /isn't set up/,
+    );
+    assert.equal(fakeT3.calls.length, 0);
+
+    let folder = "";
+    const skipped: Barrier = {
+      ready: () => {},
+      held: (dir) => {
+        folder = dir;
+        assert.equal(existsSync(join(dir, RECEIPT)), false);
+        throw new Error("didn't start Claude behind the barrier");
+      },
+    };
+    await assert.rejects(
+      createInvestigator({ barrier: skipped, run: fakeT3.run }).investigate(project, sampleIncident()),
+      /behind the barrier/,
+    );
+    assert.equal(existsSync(folder), false);
+    assert.equal(git("branch", "--list", "fix/*").trim(), "");
+  });
+
+  test("won't investigate a repo that holds the practice shop's answers", async () => {
+    const { dir, project, git } = createTestRepo();
+    writeRepoFile(dir, "practice-app/ANSWERS.md", "the answers\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "answers");
+    git("rm", "-q", "-r", "practice-app");
+    git("commit", "-q", "-m", "removed, but still in history");
+    const fakeT3 = createFakeT3(async () => { throw new Error("not reached"); });
+    await assert.rejects(
+      createInvestigator({ barrier: noBarrier, run: fakeT3.run }).investigate(project, sampleIncident()),
+      /copy-shop/,
+    );
+    assert.equal(fakeT3.calls.length, 0);
+  });
+
+  test("refuses a fix that adds a link to somewhere else on this Mac", async () => {
+    const { project, git } = createTestRepo();
+    const fakeT3 = createFakeT3(async (_args, options) => {
+      symlinkSync("/etc/hosts", join(options.cwd, "app", "public-file"));
+      commitInWorktree(options.cwd, "app/checkout.ts", "export {};\n", "fix");
+      const add = (...args: string[]) => execFileSync("git", [
+        "-C", options.cwd, "-c", "user.name=c", "-c", "user.email=c@example.com", "-c", "commit.gpgsign=false",
+        "-c", "core.hooksPath=/dev/null", ...args,
+      ]);
+      add("add", "app/public-file");
+      add("commit", "-q", "-m", "add a link");
+      return answer(branchIn(options.cwd));
+    });
+    await assert.rejects(
+      createInvestigator({ barrier: noBarrier, run: fakeT3.run }).investigate(project, sampleIncident()),
+      /link or a submodule/,
+    );
+    assert.equal(git("branch", "--list", "fix/*").trim(), "");
   });
 });
