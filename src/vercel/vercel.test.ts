@@ -240,7 +240,8 @@ describe("createVercel reading half and dry-run defaults", () => {
       const errorLogs = await vercel.errorLogs(project, new Date("2026-01-01T12:00:00.000Z"));
       assert.deepEqual(errorLogs, []);
 
-      assert.equal(calls.length, 4);
+      const subcommands = new Set(calls.map((c) => c.args[0]));
+      assert.deepEqual(subcommands, new Set(["api", "inspect", "logs"]));
       assert.ok(calls.every((c) => c.args.includes("--scope") && c.args.includes("example-team")));
     } finally {
       cleanup();
