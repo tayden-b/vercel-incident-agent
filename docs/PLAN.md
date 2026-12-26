@@ -158,6 +158,8 @@ Owns `practice-app/`.
 - Shipping sends the approved fix and nothing else. If local `main` has commits that `origin/main` doesn't, or is behind it, don't ship or push them: merge the fix onto `origin/main` in a throwaway worktree and push that. Never change the branch or files the person is working on.
 - If a preview page can't be checked at all (Vercel's login, no internet), that isn't the fix's fault. Don't use up an attempt or investigate again. Say the fix is ready, and that the preview couldn't be opened.
 - Tests use real temporary repos, including one whose local `main` has unpushed work.
+- A dry run works from end to end. Today the preview address is made up (`https://dry-run-preview.invalid`), so the page check can't load it, and every code fix uses both attempts and ends in `needs_person`. The pretend shipped deployment never shows as live, so after 30 minutes the person is told the fix didn't work. Instead, it reaches "fix ready", then finishes after approval without investigating again, without reporting a failure and without claiming anything changed (in texts, the timeline or `npm run incidents`). Test it with the real loop, `createVercel` in dry run and `createPageCheck`.
+- A production build that fails gets its second attempt. Today `createVercel().ship` throws, so the loop says shipping failed partway and its retry for a failed build never runs. Make the two agree.
 
 ### Round 4
 
