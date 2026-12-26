@@ -69,7 +69,7 @@ async function loadPastLogin(run: RunCommand, url: string, timeoutMs: number) {
     const result = await run("vercel", ["curl", url, "--yes", "--", ...curl], { timeoutMs: timeoutMs + 20_000 });
     const [, code, landed] = /(\d{3}) (https?:\/\/\S+)\s*$/.exec(result.stdout) ?? [];
     if (result.exitCode !== 0 || !code || !landed) {
-      return { ok: false, status: 0, detail: `couldn't get past Vercel's login: ${result.stderr.trim().slice(0, 200)}` };
+      return { ok: false, status: 0, detail: `couldn't get past Vercel's login: ${result.stderr.trim().slice(-200)}` };
     }
     if (new URL(landed).hostname === "vercel.com") return { ok: false, status: Number(code), detail: "behind Vercel's login" };
     return { ok: /^2/.test(code), status: Number(code), detail: `HTTP ${code}` };
