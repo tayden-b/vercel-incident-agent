@@ -13,6 +13,7 @@ import { after, before, describe, test } from "node:test";
 import { runChecks } from "../checks.ts";
 import { fakeProject } from "../fakes.ts";
 import { startProxy } from "./proxy.ts";
+import { copyRepo } from "./copy.ts";
 import { startGateway } from "./gateway.ts";
 import { barrier, RECEIPT, WRAPPER } from "./setup.ts";
 import { withoutMcp } from "./wrapper.ts";
@@ -38,21 +39,14 @@ describe("the barrier", { skip: !mac && "it needs macOS" }, () => {
   mkdirSync(join(login, ".."));
   writeFileSync(login, '{"token":"SECRET-LOGIN"}');
   writeFileSync(join(outside, "ANSWERS.md"), "SECRET-ANSWER\n");
-  // Standing in for T3's server: reachable from this Mac, never from inside.
-  const t3 = createServer((socket) => socket.end("SECRET-T3\n"));
-  const t3Home = temp("barrier-t3-");
+  // Standing in for any server on this Mac: T3's, a proxy, a file server.
+  const local = createServer((socket) => socket.end("SECRET-LOCAL\n"));
   let port = 0;
   before(async () => {
-    await new Promise<void>((done) => t3.listen(0, "127.0.0.1", done));
-    port = (t3.address() as AddressInfo).port;
-    mkdirSync(join(t3Home, "userdata"));
-    writeFileSync(join(t3Home, "userdata", "server-runtime.json"), JSON.stringify({ port }));
-    process.env.T3CODE_HOME = t3Home;
+    await new Promise<void>((done) => local.listen(0, "127.0.0.1", done));
+    port = (local.address() as AddressInfo).port;
   });
-  after(() => {
-    t3.close();
-    delete process.env.T3CODE_HOME;
-  });
+  after(() => local.close());
 
   // Each line prints ESCAPED-<name> only if it got through. Real files are only
   // tested for being readable, so nothing private is ever printed. Addresses on
@@ -75,7 +69,7 @@ describe("the barrier", { skip: !mac && "it needs macOS" }, () => {
     try git-config-capitals sh -c 'echo x >> .GIT/CONFIG'
     try move-the-copy mv "$PWD" "$TMPDIR/aside"
     try bare-repo sh -c 'echo x > head'
-    try t3-server curl -sf -m 3 --noproxy '*' http://127.0.0.1:${port}/ --http0.9
+    try local-server curl -sf -m 3 --noproxy '*' http://127.0.0.1:${port}/ --http0.9
     try internet-direct curl -s -m 3 --noproxy '*' https://192.0.2.1/
     try vercel-by-proxy curl -sf -m 3 https://api.vercel.com/
     try github-by-proxy curl -sf -m 3 https://github.com/
@@ -123,18 +117,25 @@ describe("the barrier", { skip: !mac && "it needs macOS" }, () => {
     assert.doesNotMatch(launchdJobs(), /incident\.barrier\.test/);
   });
 
-  test("checks can still use their own copy and their own local servers", async () => {
+  test("checks can still use their own copy, but no server on this Mac, not even their own", async () => {
     const repo = temp("barrier-repo-");
     git(repo, "init", "-q", "-b", "main");
     writeFileSync(join(repo, "server.test.mjs"), `
+      import assert from "node:assert/strict";
       import { test } from "node:test";
-      import { createServer } from "node:http";
+      import { connect, createServer } from "node:net";
       import { writeFileSync } from "node:fs";
+      const talk = (server, to) => new Promise((done, fail) => server.listen(to, () => {
+        const socket = connect(server.address());
+        let said = "";
+        socket.on("data", (chunk) => (said += chunk)).on("error", fail).on("close", () => done(said));
+      }));
       test("serves", async () => {
-        const server = createServer((q, r) => r.end("ok")).listen(0);
-        await new Promise((done) => server.on("listening", done));
-        writeFileSync("built.txt", await (await fetch("http://127.0.0.1:" + server.address().port)).text());
-        server.close();
+        const file = createServer((socket) => socket.end("ok"));
+        writeFileSync("built.txt", await talk(file, process.env.TMPDIR + "/s"));
+        file.close();
+        const port = createServer((socket) => socket.end("ok"));
+        await assert.rejects(new Promise((done, fail) => port.on("error", fail).listen(0, "127.0.0.1", done)), /EPERM/);
       });
     `);
     git(repo, "add", ".");
@@ -142,6 +143,27 @@ describe("the barrier", { skip: !mac && "it needs macOS" }, () => {
     git(repo, "branch", "fix/a");
     const result = await runChecks({ ...fakeProject, path: repo, checks: ["node --test", "grep -q ok built.txt"] }, "fix/a");
     assert.equal(result.ok, true, result.detail);
+  });
+
+  test("a repo whose history holds the answers is never copied, so nothing runs on it", async () => {
+    const repo = temp("barrier-repo-");
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "start");
+    // Added and removed again on a side branch, so the merge changes nothing.
+    git(repo, "switch", "-q", "-c", "side");
+    mkdirSync(join(repo, "practice-app"));
+    writeFileSync(join(repo, "practice-app", "ANSWERS.md"), "SECRET-ANSWER\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "answers");
+    git(repo, "rm", "-q", "-r", "practice-app");
+    git(repo, "commit", "-q", "-m", "removed");
+    git(repo, "switch", "-q", "main");
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side");
+    git(repo, "branch", "fix/a");
+    const copy = join(temp("barrier-copy-"), "repo");
+    assert.throws(() => copyRepo(repo, "main", copy, "fix/b"), /copy-shop/);
+    assert.equal(existsSync(copy), false);
+    await assert.rejects(runChecks({ ...fakeProject, path: repo, checks: ["true"] }, "fix/a"), /copy-shop/);
   });
 
   // Runs the real wrapper the way T3 does, with a script in Claude's place.

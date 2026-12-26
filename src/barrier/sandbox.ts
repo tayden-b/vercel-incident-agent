@@ -15,8 +15,6 @@ export type Walls = {
   write: string[];          // folders it may read and change
   read?: string[];          // other folders or files it may only read
   proxyPort: number;        // the only way to the internet (see proxy.ts and gateway.ts)
-  localhost?: boolean;      // may run and call its own servers, as tests do
-  closedPorts?: number[];   // local ports that stay shut even then
 };
 
 // Programs and system files. Nothing in here belongs to a person.
@@ -68,15 +66,11 @@ export function profile(walls: Walls): string {
         `(deny file-write* (regex #"${inside}/.+/\\.git($|/)"))`,
       ];
     }),
+    // No other port, not even on this Mac: a server already running there could
+    // fetch pages or hand out files for whatever's inside.
     `(allow network-outbound (remote ip "localhost:${walls.proxyPort}"))`,
-    ...(walls.localhost ? [
-      // Build tools talk to their own workers this way.
-      `(allow network-bind network-inbound network-outbound ${write.map((path) => `(subpath ${JSON.stringify(path)})`).join(" ")})`,
-      `(allow network-bind network-inbound (local ip "localhost:*"))`,
-      `(allow network-outbound (remote ip "localhost:*"))`,
-      // Last, because the last rule that matches wins.
-      ...(walls.closedPorts ?? []).map((port) => `(deny network-outbound (remote ip "localhost:${port}"))`),
-    ] : []),
+    // Sockets that are files, in its own folders. Build tools use them.
+    `(allow network-bind network-inbound network-outbound ${write.map((path) => `(subpath ${JSON.stringify(path)})`).join(" ")})`,
   ].join("\n");
 }
 

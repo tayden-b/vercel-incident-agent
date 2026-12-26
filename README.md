@@ -37,16 +37,16 @@ Claude and a fix branch's checks both run code nobody has read, so both run insi
 | | Can read and change | Can reach |
 | --- | --- | --- |
 | The investigating session | A private copy of the deployed branch, and a throwaway home folder | The model, through a gateway on this Mac |
-| A fix branch's checks | The same kind of copy and home folder | The npm registry, and servers on this Mac other than T3 Code's |
+| A fix branch's checks | The same kind of copy and home folder | The npm registry |
 
 Neither can read your Vercel login, keychain, SSH keys or other files, so neither can deploy or push. Your Claude token stays with the gateway, which also drops web search and anything else that would have Anthropic fetch a page. `src/barrier/barrier.test.ts` tries each of these from inside and fails if one gets through. It needs macOS; elsewhere, nothing untrusted runs at all.
 
 What it doesn't cover:
 
 - A preview runs the fix's code on Vercel, with whatever the project's preview settings allow. Don't give previews keys that can change production.
-- Checks can call other servers running on this Mac.
+- Checks can't open or call any local port, so tests that start a server will fail. The practice shop's don't start one.
 - Checks that download from anywhere but the npm registry will fail.
-- A repo whose history holds the practice shop's answers isn't investigated. Use `npm run copy-shop`.
+- A repo whose history holds the practice shop's answers isn't investigated or checked. Use `npm run copy-shop`.
 
 ### Set it up
 

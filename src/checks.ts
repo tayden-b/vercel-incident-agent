@@ -2,10 +2,11 @@
 // This is what the script trusts, not what Claude says it ran.
 //
 // The checks run the fix branch's own code, so they run behind the barrier:
-// they can't read your files or logins, and can only download packages.
+// they can't read your files or logins, can only download packages, and can't
+// connect to anything running on this Mac.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { copyRepo } from "./barrier/copy.ts";
 import { startProxy } from "./barrier/proxy.ts";
@@ -14,7 +15,7 @@ import type { RunChecks } from "./loop.ts";
 import { isSafeBranch } from "./rules.ts";
 
 const TIMEOUT_MS = 10 * 60_000;
-// Where `npm ci` gets packages from. Nothing else outside this Mac is reachable.
+// Where `npm ci` gets packages from. Nothing else is reachable.
 const HOSTS = ["registry.npmjs.org"];
 
 export const runChecks: RunChecks = async (project, branch) => {
@@ -28,12 +29,7 @@ export const runChecks: RunChecks = async (project, branch) => {
       encoding: "utf8", stdio: "pipe",
     }).trim();
     copyRepo(project.path, commit, folder, branch);
-    const walls: Walls = {
-      write: [folder, home.dir],
-      proxyPort: proxy.port,
-      localhost: true,
-      closedPorts: t3Ports(),
-    };
+    const walls: Walls = { write: [folder, home.dir], proxyPort: proxy.port };
     for (const command of project.checks) {
       const result = await run(walls, command, join(folder, project.root ?? "."), home.env);
       if (!result.ok) return { ok: false, detail: `${command}: ${result.detail}` };
@@ -45,17 +41,6 @@ export const runChecks: RunChecks = async (project, branch) => {
     rmSync(folder, { recursive: true, force: true });
   }
 };
-
-// T3's server can start threads with no walls, so checks can't even knock.
-function t3Ports(): number[] {
-  const home = process.env.T3CODE_HOME ?? join(homedir(), ".t3");
-  try {
-    const { port } = JSON.parse(readFileSync(join(home, "userdata", "server-runtime.json"), "utf8"));
-    return Number.isInteger(port) ? [port] : [];
-  } catch {
-    return []; // It isn't running.
-  }
-}
 
 function run(
   walls: Walls, line: string, cwd: string, env: Record<string, string>, timeout = TIMEOUT_MS,
