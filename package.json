@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/main.ts",
     "typecheck": "tsc",
-    "test": "node --test \"src/**/*.test.ts\" \"scripts/**/*.test.ts\" \"approve-page/**/*.test.ts\"",
+    "test": "node --test \"src/**/*.test.ts\" \"scripts/**/*.test.ts\" \"approve-page/**/*.test.ts\" \"site/**/*.test.ts\"",
     "check": "npm run typecheck && npm test",
     "incidents": "node src/tell/cli.ts list",
     "approve": "node src/tell/cli.ts approve",

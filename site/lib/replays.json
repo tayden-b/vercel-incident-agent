@@ -1,0 +1,56 @@
+[
+  {
+    "id": "renamed-setting",
+    "title": "A renamed setting stops checkout",
+    "recorded": false,
+    "steps": [
+      { "seconds": 0, "text": "Found: errors after a new release", "lines": ["error Checkout failed: Missing setting PAYMENT_SERVICE_URL"] },
+      { "seconds": 2, "text": "A rollback is needed: the new release is broken and the one before it was healthy." },
+      { "seconds": 9, "text": "Rolled back. The shop works again while the cause is looked into." },
+      { "seconds": 10, "text": "Investigating, attempt 1." },
+      { "seconds": 45, "text": "Cause: the last change renamed a setting in the code, but the project still has the old name.", "lines": ["git: the code now reads PAYMENT_SERVICE_URL", ".env.example: the project has PAYMENTS_URL", "Fix: read PAYMENTS_URL again"] },
+      { "seconds": 55, "text": "The fix passed the project's checks." },
+      { "seconds": 62, "text": "Deployed a preview. A text asks the owner to approve." },
+      { "seconds": 300, "text": "Approved." },
+      { "seconds": 330, "text": "The fix is live. Watching for 10 minutes." },
+      { "seconds": 960, "text": "Nothing new went wrong in 10 minutes." }
+    ]
+  },
+  {
+    "id": "failed-build",
+    "title": "A release doesn't build",
+    "recorded": false,
+    "steps": [
+      { "seconds": 0, "text": "Found: the newest release failed to build", "lines": ["Type error: Property 'salePriceCents' does not exist on type 'Product'."] },
+      { "seconds": 2, "text": "No rollback: the working release is still live." },
+      { "seconds": 3, "text": "Investigating, attempt 1." },
+      { "seconds": 35, "text": "Cause: the product page reads a price that products don't have.", "lines": ["build log: the type check stops at the product page", "lib/products.ts: a product only has priceCents", "Fix: show priceCents"] },
+      { "seconds": 50, "text": "The fix passed the project's checks." },
+      { "seconds": 60, "text": "Deployed a preview. A text asks the owner to approve." }
+    ]
+  },
+  {
+    "id": "slow-search",
+    "title": "Search gets slower with every request",
+    "recorded": false,
+    "steps": [
+      { "seconds": 0, "text": "Found: search is slow", "lines": ["error Search is slow: took 118ms (limit 100ms)", "error Search is slow: took 910ms (limit 100ms)"] },
+      { "seconds": 8, "text": "Rolled back to the release before the change." },
+      { "seconds": 10, "text": "Investigating, attempt 1." },
+      { "seconds": 40, "text": "Cause: every search adds the whole catalogue to the index again, so it grows without end.", "lines": ["lib/search.ts: the index is refilled inside search()", "logs: each search is slower than the one before, so it isn't a one-off", "Fix: build the index once"] },
+      { "seconds": 60, "text": "The fix passed the checks and has a preview. A text asks the owner to approve." }
+    ]
+  },
+  {
+    "id": "coincidence",
+    "title": "Checkout fails just after a checkout change",
+    "recorded": false,
+    "steps": [
+      { "seconds": 0, "text": "Found: checkout is failing after a new release", "lines": ["error Checkout failed: Payment service answered 503"] },
+      { "seconds": 7, "text": "Rolled back to the release before. This didn't help: the release wasn't to blame." },
+      { "seconds": 8, "text": "Investigating, attempt 1." },
+      { "seconds": 30, "text": "Cause: the payment service is answering 503. The recent change isn't why.", "lines": ["logs: the error comes from the payment service", "git: the change only gives the total a name", "For the owner: check with the payment company, then promote the newest release"] },
+      { "seconds": 31, "text": "No code was changed. A text tells the owner what to do." }
+    ]
+  }
+]
