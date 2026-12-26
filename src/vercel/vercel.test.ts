@@ -632,7 +632,7 @@ describe("createVercel.ship", () => {
     }
   });
 
-  test("returns live=false if promote succeeds while traffic switch is still in flight, or if build is still building", async () => {
+  test("returns live=false if promote succeeds while traffic switch is still in flight", async () => {
     const clock = new Clock();
     const repo = createTestRepo();
     const { store, cleanup: cleanupStore } = makeStore([approvedIncident("fix/checkout-env")]);
@@ -668,35 +668,242 @@ describe("createVercel.ship", () => {
       assert.equal(shipped.id, "dpl_queued");
       assert.equal(shipped.state, "ready");
       assert.equal(shipped.live, false);
+    } finally {
+      cleanupStore();
+      repo.cleanup();
+    }
+  });
 
-      // Also verify a deployment returned in BUILDING state skips promote and returns live=false.
-      const buildingCalls: string[] = [];
-      const buildingVercel = createVercel({
-        store,
-        reader: makeReader(() => deployments),
-        dryRun: false,
-        run: async (_cmd, args) => {
-          buildingCalls.push(args[0]!);
+  test("waits for a building deployment to become ready and promotes it when auto-assign is paused", async () => {
+    const clock = new Clock();
+    const repo = createTestRepo();
+    const { store, cleanup: cleanupStore } = makeStore([approvedIncident("fix/checkout-env")]);
+    try {
+      const deployments: Deployment[] = [makeDeployment("dpl_prev", clock.ago(40), { live: true })];
+      let pollCount = 0;
+      const sleeps: number[] = [];
+
+      const reader: VercelReader = {
+        deployments: async () => {
+          pollCount += 1;
+          const built = deployments.find((d) => d.id === "dpl_async_build");
+          // Still building on poll 1; becomes ready (but not live, because of rollback) on poll 2.
+          if (built && pollCount >= 2) built.state = "ready";
+          return structuredClone(deployments);
+        },
+        buildLogs: async () => [],
+        errorLogs: async () => [],
+      };
+
+      const { run, calls } = mockRunner((call) => {
+        if (call.args[0] === "deploy") {
+          deployments.unshift(
+            makeDeployment("dpl_async_build", clock.now().toISOString(), { state: "building", live: false }),
+          );
           return {
             stdout: JSON.stringify({
-              id: "dpl_building",
-              url: "https://shop-building.example.com",
+              id: "dpl_async_build",
+              url: "https://shop-async.example.com",
               readyState: "BUILDING",
               target: "production",
             }),
             stderr: "",
             exitCode: 0,
           };
+        }
+        if (call.args[0] === "promote") {
+          for (const d of deployments) d.live = d.id === call.args[1];
+          return { stdout: "Promoted", stderr: "", exitCode: 0 };
+        }
+        throw new Error(`Unexpected command: ${call.args.join(" ")}`);
+      });
+
+      const vercel = createVercel({
+        store,
+        reader,
+        dryRun: false,
+        run,
+        pollIntervalMs: 100,
+        deployTimeoutMs: 1_000,
+        sleep: async (ms) => {
+          sleeps.push(ms);
         },
         now: clock.now,
       });
-      const building = await buildingVercel.ship(repo.project, "fix/checkout-env");
-      assert.equal(building.state, "building");
-      assert.equal(building.live, false);
-      assert.deepEqual(buildingCalls, ["deploy"]);
+
+      const shipped = await vercel.ship(repo.project, "fix/checkout-env");
+      assert.equal(shipped.id, "dpl_async_build");
+      assert.equal(shipped.state, "ready");
+      assert.equal(shipped.live, true);
+      assert.deepEqual(sleeps, [100]);
+      assert.deepEqual(
+        calls.map((c) => c.args[0]),
+        ["deploy", "promote"],
+      );
     } finally {
       cleanupStore();
       repo.cleanup();
+    }
+  });
+
+  test("fails cleanly if an async production build fails or times out while building", async () => {
+    const clock = new Clock();
+    const repo = createTestRepo();
+    const { store, cleanup: cleanupStore } = makeStore([approvedIncident("fix/checkout-env")]);
+    try {
+      // Case 1: transitions from building -> failed.
+      const failingList: Deployment[] = [
+        makeDeployment("dpl_async_fail", clock.now().toISOString(), { state: "failed", live: false }),
+      ];
+      const failVercel = createVercel({
+        store,
+        reader: makeReader(() => failingList),
+        dryRun: false,
+        run: async () => ({
+          stdout: JSON.stringify({
+            id: "dpl_async_fail",
+            url: "https://shop-async-fail.example.com",
+            readyState: "BUILDING",
+            target: "production",
+          }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        pollIntervalMs: 100,
+        deployTimeoutMs: 500,
+        sleep: async () => {},
+        now: clock.now,
+      });
+      await assert.rejects(
+        () => failVercel.ship(repo.project, "fix/checkout-env"),
+        /production build failed/,
+      );
+
+      // Case 2: stays building past deployTimeoutMs.
+      const stuckList: Deployment[] = [
+        makeDeployment("dpl_async_stuck", clock.now().toISOString(), { state: "building", live: false }),
+      ];
+      const stuckVercel = createVercel({
+        store,
+        reader: makeReader(() => stuckList),
+        dryRun: false,
+        run: async () => ({
+          stdout: JSON.stringify({
+            id: "dpl_async_stuck",
+            url: "https://shop-async-stuck.example.com",
+            readyState: "BUILDING",
+            target: "production",
+          }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        pollIntervalMs: 100,
+        deployTimeoutMs: 250,
+        sleep: async () => {},
+        now: clock.now,
+      });
+      await assert.rejects(
+        () => stuckVercel.ship(repo.project, "fix/checkout-env"),
+        /still building after 250ms so it could not be promoted/,
+      );
+    } finally {
+      cleanupStore();
+      repo.cleanup();
+    }
+  });
+
+  test("pushes merged main to origin when a remote exists, and fails before deploy if push is rejected", async () => {
+    const clock = new Clock();
+    const repo = createTestRepo();
+    const remoteDir = makeTempDir("incident-vercel-origin-");
+    const { store, cleanup: cleanupStore } = makeStore([approvedIncident("fix/checkout-env")]);
+    try {
+      // Set up a local bare remote as origin (no network).
+      git(remoteDir, "init", "--bare");
+      git(repo.dir, "remote", "add", "origin", remoteDir);
+      git(repo.dir, "push", "-u", "origin", "main");
+
+      // Dry-run must NOT push to origin.
+      const dryVercel = createVercel({
+        store,
+        reader: makeReader(() => []),
+        log: () => {},
+        now: clock.now,
+      });
+      const remoteBefore = git(remoteDir, "rev-parse", "refs/heads/main");
+      await dryVercel.ship(repo.project, "fix/checkout-env");
+      assert.equal(git(remoteDir, "rev-parse", "refs/heads/main"), remoteBefore);
+
+      // Real ship merges AND pushes to origin before deploying.
+      const deployments: Deployment[] = [];
+      const { run } = mockRunner(() => {
+        deployments.unshift(makeDeployment("dpl_pushed_1", clock.now().toISOString(), { live: true }));
+        return {
+          stdout: JSON.stringify({
+            id: "dpl_pushed_1",
+            url: "https://shop-pushed-1.example.com",
+            readyState: "READY",
+            target: "production",
+          }),
+          stderr: "",
+          exitCode: 0,
+        };
+      });
+      const vercel = createVercel({
+        store,
+        reader: makeReader(() => deployments),
+        dryRun: false,
+        run,
+        now: clock.now,
+      });
+
+      const shipped = await vercel.ship(repo.project, "fix/checkout-env");
+      assert.equal(shipped.live, true);
+      assert.equal(git(remoteDir, "rev-parse", "refs/heads/main"), git(repo.dir, "rev-parse", "refs/heads/main"));
+      assert.equal(git(remoteDir, "show", "main:app.txt"), "version=fixed");
+
+      // Now simulate another checkout pushing ahead on origin/main so our next push is rejected.
+      const otherDir = makeTempDir("incident-vercel-other-");
+      try {
+        git(otherDir, "clone", remoteDir, ".");
+        git(otherDir, "config", "user.name", "Other User");
+        git(otherDir, "config", "user.email", "other@example.com");
+        writeFileSync(join(otherDir, "other.txt"), "from another checkout\n");
+        git(otherDir, "add", ".");
+        git(otherDir, "commit", "-m", "Commit from another checkout");
+        git(otherDir, "push", "origin", "main");
+
+        // Create a second fix branch locally and approve it.
+        git(repo.dir, "checkout", "-b", "fix/second");
+        writeFileSync(join(repo.dir, "second.txt"), "second fix\n");
+        git(repo.dir, "add", ".");
+        git(repo.dir, "commit", "-m", "Second fix");
+        git(repo.dir, "checkout", "main");
+        store.save(approvedIncident("fix/second", { id: "practice-shop-second" }));
+
+        const { run: noDeployRun, calls: noDeployCalls } = mockRunner(() => {
+          throw new Error("vercel deploy must not run if git push failed");
+        });
+        const failingPushVercel = createVercel({
+          store,
+          reader: makeReader(() => deployments),
+          dryRun: false,
+          run: noDeployRun,
+          now: clock.now,
+        });
+
+        await assert.rejects(
+          () => failingPushVercel.ship(repo.project, "fix/second"),
+          /Merged fix\/second into main.*pushing main failed.*Could not push "main" to "origin"/,
+        );
+        assert.equal(noDeployCalls.length, 0);
+      } finally {
+        rmSync(otherDir, { recursive: true, force: true });
+      }
+    } finally {
+      cleanupStore();
+      repo.cleanup();
+      rmSync(remoteDir, { recursive: true, force: true });
     }
   });
 
@@ -807,8 +1014,9 @@ describe("createVercel.ship", () => {
     }
   });
 
-  test("refuses dirty main checkout and aborts merge conflicts cleanly without calling vercel", async () => {
+  test("refuses dirty main checkout, preserves pre-existing pending merges, and aborts its own merge conflicts", async () => {
     const dirtyRepo = createTestRepo();
+    const pendingMergeRepo = createTestRepo();
     const conflictRepo = createTestRepo({ conflictOnMain: true });
     const { store, cleanup: cleanupStore } = makeStore([approvedIncident("fix/checkout-env")]);
     try {
@@ -823,16 +1031,45 @@ describe("createVercel.ship", () => {
         /uncommitted changes/,
       );
 
+      // Set up a pending merge on main whose resolved tree matches HEAD (clean status, MERGE_HEAD exists).
+      git(pendingMergeRepo.dir, "checkout", "-b", "user-feature");
+      writeFileSync(join(pendingMergeRepo.dir, "app.txt"), "version=user-feature\n");
+      git(pendingMergeRepo.dir, "add", ".");
+      git(pendingMergeRepo.dir, "commit", "-m", "User feature");
+      git(pendingMergeRepo.dir, "checkout", "main");
+      writeFileSync(join(pendingMergeRepo.dir, "app.txt"), "version=main-change\n");
+      git(pendingMergeRepo.dir, "add", ".");
+      git(pendingMergeRepo.dir, "commit", "-m", "Main change");
+      try {
+        git(pendingMergeRepo.dir, "merge", "--no-commit", "user-feature");
+      } catch {
+        // Expected conflict.
+      }
+      git(pendingMergeRepo.dir, "checkout", "--ours", "app.txt");
+      git(pendingMergeRepo.dir, "add", "app.txt");
+      // Working tree and index are now completely clean relative to HEAD, yet MERGE_HEAD exists!
+      assert.equal(git(pendingMergeRepo.dir, "status", "--porcelain"), "");
+      const mergeHeadBefore = git(pendingMergeRepo.dir, "rev-parse", "MERGE_HEAD");
+
+      await assert.rejects(
+        () => vercel.ship(pendingMergeRepo.project, "fix/checkout-env"),
+        /unfinished git operation \(MERGE_HEAD\)/,
+      );
+      // User's pending merge MUST still be intact (not aborted!).
+      assert.equal(git(pendingMergeRepo.dir, "rev-parse", "MERGE_HEAD"), mergeHeadBefore);
+
       await assert.rejects(
         () => vercel.ship(conflictRepo.project, "fix/checkout-env"),
         /Could not merge/,
       );
-      // Merge was aborted cleanly: working tree has no conflict markers or MERGE_HEAD.
+      // Merge started by ship was aborted cleanly: working tree has no conflict markers or MERGE_HEAD.
       assert.equal(git(conflictRepo.dir, "status", "--porcelain"), "");
+      assert.throws(() => git(conflictRepo.dir, "rev-parse", "--verify", "MERGE_HEAD"));
       assert.equal(calls.length, 0);
     } finally {
       cleanupStore();
       dirtyRepo.cleanup();
+      pendingMergeRepo.cleanup();
       conflictRepo.cleanup();
     }
   });

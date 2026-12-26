@@ -13,11 +13,12 @@ import {
   type RunCommand,
   type VercelReader,
 } from "../watch/index.ts";
-import { detectMainBranch, mergeIntoMain, withDetachedWorktree } from "./git.ts";
+import { detectMainBranch, mergeIntoMain, pushMainIfRemote, withDetachedWorktree } from "./git.ts";
 
 export const DEFAULT_DEPLOY_TIMEOUT_MS = 10 * 60_000;
 // Slightly above Vercel CLI's own 3m default timeout for rollback and promote.
 export const DEFAULT_ACTION_TIMEOUT_MS = 4 * 60_000;
+export const DEFAULT_POLL_INTERVAL_MS = 5_000;
 
 export type VercelOptions = {
   store: Pick<Store, "list">;
@@ -29,8 +30,13 @@ export type VercelOptions = {
   mainBranch?: string;
   deployTimeoutMs?: number;
   actionTimeoutMs?: number;
+  pollIntervalMs?: number;
+  sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
 };
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
 
 export function createVercel(options: VercelOptions): Vercel {
   const run = options.run ?? runCommand;
@@ -42,6 +48,8 @@ export function createVercel(options: VercelOptions): Vercel {
   const log = options.log ?? ((line: string) => console.log(line));
   const deployTimeoutMs = options.deployTimeoutMs ?? DEFAULT_DEPLOY_TIMEOUT_MS;
   const actionTimeoutMs = options.actionTimeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS;
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const sleep = options.sleep ?? defaultSleep;
   const now = options.now ?? (() => new Date());
 
   const scopeArgs = (): string[] => (scope ? ["--scope", scope] : []);
@@ -129,8 +137,8 @@ export function createVercel(options: VercelOptions): Vercel {
       if (dryRun) {
         const targetBranch = mainBranchOption ?? "the main branch";
         log(
-          `[dry-run] Would merge ${branch} into ${targetBranch} for ${project.name}, deploy to production `
-          + `(vercel ${deployArgs.join(" ")}), and promote it if it doesn't go live by itself.`,
+          `[dry-run] Would merge ${branch} into ${targetBranch} for ${project.name} (and push if a remote is configured), `
+          + `deploy to production (vercel ${deployArgs.join(" ")}), and promote it if it doesn't go live by itself.`,
         );
         return {
           id: "dry-run-ship",
@@ -147,6 +155,17 @@ export function createVercel(options: VercelOptions): Vercel {
       const shortSha = merged.commit.slice(0, 7);
       const mergeNote = `Merged ${branch} into ${mainBranch} (${shortSha})`;
 
+      // Push main when a remote exists so pushes from other checkouts don't undo the fix.
+      let gitNote = mergeNote;
+      try {
+        const pushed = pushMainIfRemote(project.path, mainBranch);
+        if (pushed.pushed) {
+          gitNote = `${mergeNote} and pushed to ${pushed.remote}`;
+        }
+      } catch (error) {
+        throw new Error(`${mergeNote}, but pushing ${mainBranch} failed: ${errorMessage(error)}`);
+      }
+
       // Deploy from a clean detached worktree of the merged main commit so
       // untracked files in project.path never leak into production.
       let deployed: Deployment;
@@ -161,31 +180,25 @@ export function createVercel(options: VercelOptions): Vercel {
           });
         });
       } catch (error) {
-        throw new Error(`${mergeNote}, but deploying to production failed: ${errorMessage(error)}`);
+        throw new Error(`${gitNote}, but deploying to production failed: ${errorMessage(error)}`);
       }
 
-      if (deployed.state !== "ready") {
-        // Still building (or waiting on a rolling release); the loop watches until it's live.
-        return { ...deployed, target: "production", live: false };
+      // Wait for the build to finish if `vercel deploy --prod` returned while
+      // still building, because after a rollback a newly ready build will not
+      // go live until we explicitly promote it.
+      const { readyDeployment, isLive } = await waitForReadyAndCheckLive(
+        reader,
+        project,
+        deployed,
+        gitNote,
+        { deployTimeoutMs, pollIntervalMs, sleep },
+      );
+
+      if (isLive) {
+        return { ...readyDeployment, target: "production", live: true };
       }
 
-      // Check whether the production domain actually moved to the new build.
-      // After a rollback, Vercel stops auto-assigning new builds until one is promoted.
-      let currentLive: Deployment | undefined;
-      try {
-        currentLive = liveNow(await reader.deployments(project));
-      } catch (error) {
-        throw new Error(
-          `${mergeNote} and deployed ${deployed.id} (${deployed.url}), `
-          + `but checking whether it went live failed: ${errorMessage(error)}`,
-        );
-      }
-
-      if (currentLive?.id === deployed.id) {
-        return { ...deployed, target: "production", live: true };
-      }
-
-      const deployId = assertSafeDeploymentId(deployed.id);
+      const deployId = assertSafeDeploymentId(readyDeployment.id);
       const promoteArgs = ["promote", deployId, "--yes", "--non-interactive", ...scopeArgs()];
       let promoteResult: CommandResult;
       try {
@@ -195,23 +208,23 @@ export function createVercel(options: VercelOptions): Vercel {
         });
       } catch (error) {
         throw new Error(
-          `${mergeNote} and deployed ${deployed.id} (${deployed.url}), `
+          `${gitNote} and deployed ${readyDeployment.id} (${readyDeployment.url}), `
           + `but promoting it failed: ${errorMessage(error)}`,
         );
       }
       if (promoteResult.exitCode !== 0) {
         throw new Error(
-          `${mergeNote} and deployed ${deployed.id} (${deployed.url}), `
+          `${gitNote} and deployed ${readyDeployment.id} (${readyDeployment.url}), `
           + `but promoting it failed: ${cliError(`vercel promote ${deployId}`, promoteResult).message}`,
         );
       }
 
       try {
         const afterPromote = liveNow(await reader.deployments(project));
-        return { ...deployed, target: "production", live: afterPromote?.id === deployed.id };
+        return { ...readyDeployment, target: "production", live: afterPromote?.id === readyDeployment.id };
       } catch (error) {
         throw new Error(
-          `${mergeNote}, deployed ${deployed.id} (${deployed.url}), and promoted it, `
+          `${gitNote}, deployed ${readyDeployment.id} (${readyDeployment.url}), and promoted it, `
           + `but checking whether it is live failed: ${errorMessage(error)}`,
         );
       }
@@ -265,6 +278,69 @@ export function createVercel(options: VercelOptions): Vercel {
       return live;
     },
   };
+}
+
+async function waitForReadyAndCheckLive(
+  reader: VercelReader,
+  project: Project,
+  deployed: Deployment,
+  gitNote: string,
+  timing: {
+    deployTimeoutMs: number;
+    pollIntervalMs: number;
+    sleep: (ms: number) => Promise<void>;
+  },
+): Promise<{ readyDeployment: Deployment; isLive: boolean }> {
+  if (deployed.state === "ready") {
+    let list: Deployment[];
+    try {
+      list = await reader.deployments(project);
+    } catch (error) {
+      throw new Error(
+        `${gitNote} and deployed ${deployed.id} (${deployed.url}), `
+        + `but checking whether it went live failed: ${errorMessage(error)}`,
+      );
+    }
+    return { readyDeployment: deployed, isLive: liveNow(list)?.id === deployed.id };
+  }
+
+  let waitedMs = 0;
+  for (;;) {
+    let list: Deployment[];
+    try {
+      list = await reader.deployments(project);
+    } catch (error) {
+      throw new Error(
+        `${gitNote} and deployed ${deployed.id} (${deployed.url}), `
+        + `but checking whether it finished building failed: ${errorMessage(error)}`,
+      );
+    }
+
+    const found = list.find((d) => d.id === deployed.id);
+    if (found?.state === "failed") {
+      throw new Error(
+        `${gitNote} and started production deployment ${deployed.id} (${deployed.url}), `
+        + "but the production build failed.",
+      );
+    }
+    if (found?.state === "ready") {
+      return {
+        readyDeployment: { ...deployed, state: "ready" },
+        isLive: liveNow(list)?.id === deployed.id,
+      };
+    }
+
+    if (waitedMs >= timing.deployTimeoutMs) {
+      throw new Error(
+        `${gitNote} and deployed ${deployed.id} (${deployed.url}), `
+        + `but it was still building after ${formatDuration(timing.deployTimeoutMs)} so it could not be promoted.`,
+      );
+    }
+
+    const delay = Math.max(0, Math.min(timing.pollIntervalMs, timing.deployTimeoutMs - waitedMs));
+    await timing.sleep(delay);
+    waitedMs += delay > 0 ? delay : timing.deployTimeoutMs;
+  }
 }
 
 type ParseDeployOptions = {
@@ -442,6 +518,17 @@ function cliError(label: string, result: CommandResult): Error {
 
 function errorMessage(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 300);
+}
+
+function formatDuration(ms: number): string {
+  if (ms >= 60_000 && ms % 60_000 === 0) {
+    const minutes = ms / 60_000;
+    return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+  }
+  if (ms >= 1_000 && ms % 1_000 === 0) {
+    return `${ms / 1_000}s`;
+  }
+  return `${ms}ms`;
 }
 
 function tryParseJson(raw: string): unknown {

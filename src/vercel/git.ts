@@ -1,5 +1,6 @@
-// Git helpers for deploying a fix branch and merging an approved fix into
-// the project's main branch without leaving stray worktrees or conflict state.
+// Git helpers for deploying a fix branch and merging/pushing an approved fix
+// into the project's main branch without leaving stray worktrees or clobbering
+// an in-progress user operation.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,21 @@ export type MergeResult = {
   commit: string;
   alreadyMerged: boolean;
 };
+
+export type PushResult =
+  | { pushed: true; remote: string }
+  | { pushed: false };
+
+const PUSH_TIMEOUT_MS = 60_000;
+
+const PENDING_GIT_PATHS = [
+  "MERGE_HEAD",
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+  "BISECT_LOG",
+  "rebase-merge",
+  "rebase-apply",
+] as const;
 
 // Finds the project's main branch from origin/HEAD, or falls back to local
 // main / master. An explicit override must already exist as a local branch.
@@ -36,8 +52,9 @@ export function detectMainBranch(repoPath: string, override?: string): string {
 }
 
 // Merges a fix branch into the project's main branch so the next push doesn't
-// undo the fix. If main is checked out with uncommitted edits, refuses before
-// touching anything. If merging fails, aborts the merge cleanly.
+// undo the fix. Refuses if main is checked out with uncommitted edits or any
+// unfinished git operation (such as a pending merge), and only aborts a merge
+// that this call itself started.
 export function mergeIntoMain(repoPath: string, branch: string, mainBranch: string): MergeResult {
   const fixRef = `refs/heads/${branch}`;
   const mainRef = `refs/heads/${mainBranch}`;
@@ -55,6 +72,12 @@ export function mergeIntoMain(repoPath: string, branch: string, mainBranch: stri
 
   const currentBranch = tryGit(repoPath, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (currentBranch === mainBranch) {
+    const pending = findPendingOperation(repoPath);
+    if (pending) {
+      throw new Error(
+        `Refused to merge into ${mainBranch}: ${repoPath} has an unfinished git operation (${pending}).`,
+      );
+    }
     const dirty = git(repoPath, ["status", "--porcelain"]).trim();
     if (dirty) {
       throw new Error(`Refused to merge into ${mainBranch}: ${repoPath} has uncommitted changes.`);
@@ -73,6 +96,43 @@ export function mergeIntoMain(repoPath: string, branch: string, mainBranch: stri
   } finally {
     removeWorktree(repoPath, tempDir);
   }
+}
+
+// Pushes the merged main branch to its configured remote (or origin) when one
+// exists, so pushes from other checkouts don't undo the fix. Local-only repos
+// with no remote are a no-op.
+export function pushMainIfRemote(repoPath: string, mainBranch: string): PushResult {
+  assertSafeBranchRef(mainBranch);
+  const configuredRemote = tryGit(repoPath, ["config", "--get", `branch.${mainBranch}.remote`]);
+  let remote: string | undefined;
+
+  if (configuredRemote) {
+    remote = configuredRemote;
+  } else if (tryGit(repoPath, ["remote", "get-url", "origin"])) {
+    remote = "origin";
+  }
+
+  if (!remote) return { pushed: false };
+  assertSafeRemoteArg(remote, "remote");
+
+  const configuredMerge = tryGit(repoPath, ["config", "--get", `branch.${mainBranch}.merge`]);
+  const remoteRef = configuredMerge?.startsWith("refs/heads/")
+    ? configuredMerge
+    : `refs/heads/${mainBranch}`;
+  assertSafeRemoteArg(remoteRef, "remote ref");
+
+  try {
+    execFileSync("git", ["-C", repoPath, "push", remote, `refs/heads/${mainBranch}:${remoteRef}`], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: PUSH_TIMEOUT_MS,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+  } catch (error) {
+    throw new Error(`Could not push "${mainBranch}" to "${remote}": ${gitErrorDetail(error)}`);
+  }
+
+  return { pushed: true, remote };
 }
 
 // Checks out a commit in a throwaway detached worktree and passes the app's
@@ -117,12 +177,28 @@ export function resolveDeployDir(worktreeDir: string, root?: string): string {
   return realCandidate;
 }
 
+function findPendingOperation(cwd: string): string | undefined {
+  for (const name of PENDING_GIT_PATHS) {
+    const rawPath = tryGit(cwd, ["rev-parse", "--git-path", name]);
+    if (rawPath && existsSync(resolve(cwd, rawPath))) {
+      return name;
+    }
+  }
+  return undefined;
+}
+
 function runMergeOrAbort(cwd: string, fixRef: string, branch: string, mainBranch: string): void {
+  // Never abort a merge that was already in progress before we ran `git merge`.
+  const hadMergeHead = refExists(cwd, "MERGE_HEAD");
+  if (hadMergeHead) {
+    throw new Error(`Refused to merge into ${mainBranch}: ${cwd} already has an unfinished merge.`);
+  }
+
   try {
     git(cwd, ["merge", "--no-edit", fixRef]);
   } catch (error) {
-    // Never leave conflict markers or an in-progress merge behind.
-    if (refExists(cwd, "MERGE_HEAD")) {
+    // Only abort the merge if this call created MERGE_HEAD.
+    if (!hadMergeHead && refExists(cwd, "MERGE_HEAD")) {
       try {
         git(cwd, ["merge", "--abort"]);
       } catch {
@@ -202,5 +278,11 @@ function gitErrorDetail(error: unknown): string {
 function assertSafeBranchRef(branch: string): void {
   if (!branch || branch.startsWith("-") || branch.includes("..") || /[\s\0]/.test(branch)) {
     throw new Error(`Invalid mainBranch: "${branch}"`);
+  }
+}
+
+function assertSafeRemoteArg(value: string, label: string): void {
+  if (!value || value.startsWith("-") || /[\s\0]/.test(value)) {
+    throw new Error(`Invalid ${label}: "${value}"`);
   }
 }
