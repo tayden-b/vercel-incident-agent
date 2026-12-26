@@ -183,27 +183,31 @@ export function createVercelReader(options: VercelReaderOptions = {}): VercelRea
         throw new Error("Invalid 'since' date for errorLogs");
       }
       const targetProject = assertSafeArg(project.vercelProject, "vercelProject");
-      const args = [
-        "logs",
-        "--project",
-        targetProject,
-        "--environment",
-        "production",
-        "--level",
-        "error",
-        "--level",
-        "fatal",
-        "--since",
-        since.toISOString(),
-        "--json",
-        "--non-interactive",
-        ...scopeArgs(),
-      ];
-      const result = await run("vercel", args, { cwd: projectCwd(project), timeoutMs });
-      if (result.exitCode !== 0) {
-        throw cliError("vercel logs", result);
-      }
-      return parseErrorLogsOutput(result.stdout, since, maxLineChars, maxErrorLogLines);
+      const read = async (...filter: string[]): Promise<string> => {
+        const args = [
+          "logs",
+          "--project",
+          targetProject,
+          "--environment",
+          "production",
+          ...filter,
+          "--since",
+          since.toISOString(),
+          "--json",
+          "--non-interactive",
+          ...scopeArgs(),
+        ];
+        const result = await run("vercel", args, { cwd: projectCwd(project), timeoutMs });
+        if (result.exitCode !== 0) throw cliError("vercel logs", result);
+        return result.stdout;
+      };
+      // Asked twice because Vercel logs a function that can't even start as "info",
+      // so only its 500 gives it away.
+      const [byLevel, byStatus] = await Promise.all([
+        read("--level", "error", "--level", "fatal"),
+        read("--status-code", "5xx"),
+      ]);
+      return parseErrorLogsOutput([byLevel, byStatus], since, maxLineChars, maxErrorLogLines);
     },
   };
 }
@@ -360,17 +364,16 @@ function mapBuildLogLevel(level?: string, type?: string): LogLine["level"] {
 }
 
 function parseErrorLogsOutput(
-  stdout: string,
+  outputs: string[],
   since: Date,
   maxLineChars: number,
   maxLines: number,
 ): LogLine[] {
-  // vercel logs --json writes nothing when zero logs match.
-  if (!stdout.trim()) return [];
-
   const sinceMs = since.getTime();
   const lines: LogLine[] = [];
-  const rawLines = stdout.split(/\r?\n/);
+  // vercel logs --json writes nothing when zero logs match.
+  const rawLines = outputs.flatMap((stdout) => stdout.split(/\r?\n/));
+  const seen = new Set<string>(); // both questions can return the same request
 
   for (let i = 0; i < rawLines.length; i++) {
     const text = rawLines[i]!.trim();
@@ -383,6 +386,10 @@ function parseErrorLogsOutput(
     if (item.type === "deployment_error") {
       throw new Error(`vercel logs reported an error: ${nonEmptyString(item.message) ?? "deployment error"}`);
     }
+
+    const id = nonEmptyString(item.id);
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
 
     const at = toIsoTime(item.timestamp ?? item.created, `vercel logs line ${i + 1}.timestamp`);
     if (Date.parse(at) < sinceMs) continue;
