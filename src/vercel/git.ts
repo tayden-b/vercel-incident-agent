@@ -12,27 +12,23 @@ export type MergeResult = {
   alreadyMerged: boolean;
 };
 
-export type PushResult =
-  | { pushed: true; remote: string }
-  | { pushed: false };
+// The branch the site is deployed from. `ref` is where its newest commit is:
+// the remote's copy when there's a remote, otherwise the local branch.
+export type MainBranch = {
+  branch: string;
+  ref: string;
+  remote?: string;
+  remoteRef?: string;
+};
 
-const PUSH_TIMEOUT_MS = 60_000;
+const NETWORK_TIMEOUT_MS = 60_000;
 
-const PENDING_GIT_PATHS = [
-  "MERGE_HEAD",
-  "CHERRY_PICK_HEAD",
-  "REVERT_HEAD",
-  "BISECT_LOG",
-  "rebase-merge",
-  "rebase-apply",
-] as const;
-
-// Finds the project's main branch from origin/HEAD, or falls back to local
-// main / master. An explicit override must already exist as a local branch.
+// Finds the project's main branch from origin/HEAD, or falls back to main /
+// master. An explicit override must already exist, here or on origin.
 export function detectMainBranch(repoPath: string, override?: string): string {
   if (override !== undefined) {
     assertSafeBranchRef(override);
-    if (!localBranchExists(repoPath, override)) {
+    if (!branchExists(repoPath, override)) {
       throw new Error(`Main branch "${override}" does not exist in ${repoPath}.`);
     }
     return override;
@@ -41,98 +37,106 @@ export function detectMainBranch(repoPath: string, override?: string): string {
   const originHead = tryGit(repoPath, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
   if (originHead) {
     const candidate = originHead.replace(/^origin\//, "");
-    if (candidate && localBranchExists(repoPath, candidate)) return candidate;
+    if (candidate && branchExists(repoPath, candidate)) return candidate;
   }
 
   for (const name of ["main", "master"]) {
-    if (localBranchExists(repoPath, name)) return name;
+    if (branchExists(repoPath, name)) return name;
   }
 
   throw new Error(`Could not find the main branch in ${repoPath} (checked origin/HEAD, main, master).`);
 }
 
-// Merges a fix branch into the project's main branch so the next push doesn't
-// undo the fix. Refuses if main is checked out with uncommitted edits or any
-// unfinished git operation (such as a pending merge), and only aborts a merge
-// that this call itself started.
-export function mergeIntoMain(repoPath: string, branch: string, mainBranch: string): MergeResult {
-  const fixRef = `refs/heads/${branch}`;
-  const mainRef = `refs/heads/${mainBranch}`;
+// Finds the main branch and, when there's a remote, fetches it. Only the
+// remote-tracking ref moves; the person's own branches and files don't. What the
+// local branch tracks is the person's business and says nothing about what's deployed.
+export function fetchMain(repoPath: string, override?: string): MainBranch {
+  const branch = detectMainBranch(repoPath, override);
+  assertSafeBranchRef(branch);
 
-  if (!refExists(repoPath, fixRef)) {
-    throw new Error(`Fix branch "${branch}" does not exist in ${repoPath}.`);
+  const remotes = git(repoPath, ["remote"]).split("\n").filter(Boolean);
+  if (remotes.length === 0) return { branch, ref: `refs/heads/${branch}` };
+  if (!remotes.includes("origin") && remotes.length > 1) {
+    throw new Error(`${repoPath} has several remotes and none is called origin, so I can't tell which is deployed.`);
   }
-  if (!refExists(repoPath, mainRef)) {
-    throw new Error(`Main branch "${mainBranch}" does not exist in ${repoPath}.`);
-  }
+  const remote = remotes.includes("origin") ? "origin" : remotes[0]!;
+  assertSafeRemoteArg(remote, "remote");
+  const remoteRef = `refs/heads/${branch}`;
+  const ref = `refs/remotes/${remote}/${branch}`;
 
-  if (isAncestor(repoPath, fixRef, mainRef)) {
-    return { mainBranch, commit: revParse(repoPath, mainRef), alreadyMerged: true };
+  try {
+    gitOverNetwork(repoPath, ["fetch", "--no-tags", remote, `+${remoteRef}:${ref}`]);
+  } catch (error) {
+    throw new Error(`Could not fetch "${branch}" from "${remote}": ${gitErrorDetail(error)}`);
   }
+  return { branch, ref, remote, remoteRef };
+}
 
-  const currentBranch = tryGit(repoPath, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  if (currentBranch === mainBranch) {
-    const pending = findPendingOperation(repoPath);
-    if (pending) {
-      throw new Error(
-        `Refused to merge into ${mainBranch}: ${repoPath} has an unfinished git operation (${pending}).`,
-      );
-    }
-    const dirty = git(repoPath, ["status", "--porcelain"]).trim();
-    if (dirty) {
-      throw new Error(`Refused to merge into ${mainBranch}: ${repoPath} has uncommitted changes.`);
-    }
-    runMergeOrAbort(repoPath, fixRef, branch, mainBranch);
-    return { mainBranch, commit: revParse(repoPath, mainRef), alreadyMerged: false };
+// Remembers which commit the preview was made from. That's what the person looks
+// at, so it's the only thing that may ship, wherever the branch goes afterwards.
+export function rememberPreviewed(repoPath: string, branch: string, commit: string): void {
+  git(repoPath, ["update-ref", previewedRef(branch), commit]);
+}
+
+export function previewedCommit(repoPath: string, branch: string): string {
+  if (!refExists(repoPath, previewedRef(branch))) {
+    throw new Error(`"${branch}" was never previewed, so nobody has seen what it would ship.`);
   }
+  return revParse(repoPath, previewedRef(branch));
+}
 
-  // Main isn't checked out in repoPath, so merge in a temporary worktree for
-  // main without disturbing whatever branch the user is on.
+const previewedRef = (branch: string): string => `refs/incident-agent/previewed/${branch}`;
+
+// Merges the fix onto the remote's main branch in a throwaway worktree and
+// pushes the result. Whatever is in the local branch is neither sent nor touched.
+// `branch` only names the commit in messages.
+export function mergeAndPush(repoPath: string, commit: string, branch: string, main: MainBranch): MergeResult {
+  const { remote, remoteRef } = main;
+  if (!remote || !remoteRef) throw new Error(`${repoPath} has no remote to push to.`);
+
+  const alreadyMerged = isAncestor(repoPath, commit, main.ref);
   const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "incident-merge-")));
   try {
-    git(repoPath, ["worktree", "add", tempDir, mainBranch]);
-    runMergeOrAbort(tempDir, fixRef, branch, mainBranch);
-    return { mainBranch, commit: revParse(tempDir, "HEAD"), alreadyMerged: false };
+    git(repoPath, ["worktree", "add", "--detach", tempDir, main.ref]);
+    if (!alreadyMerged) merge(tempDir, commit, branch, main.branch);
+    const merged = revParse(tempDir, "HEAD");
+    try {
+      gitOverNetwork(tempDir, ["push", remote, `HEAD:${remoteRef}`]);
+    } catch (error) {
+      throw new Error(`Could not push "${main.branch}" to "${remote}": ${gitErrorDetail(error)}`);
+    }
+    return { mainBranch: main.branch, commit: merged, alreadyMerged };
   } finally {
     removeWorktree(repoPath, tempDir);
   }
 }
 
-// Pushes the merged main branch to its configured remote (or origin) when one
-// exists, so pushes from other checkouts don't undo the fix. Local-only repos
-// with no remote are a no-op.
-export function pushMainIfRemote(repoPath: string, mainBranch: string): PushResult {
-  assertSafeBranchRef(mainBranch);
-  const configuredRemote = tryGit(repoPath, ["config", "--get", `branch.${mainBranch}.remote`]);
-  let remote: string | undefined;
-
-  if (configuredRemote) {
-    remote = configuredRemote;
-  } else if (tryGit(repoPath, ["remote", "get-url", "origin"])) {
-    remote = "origin";
+// For a repo with no remote: merges the fix into the local main branch, so the
+// next deploy doesn't undo it. Refuses if the person has main checked out,
+// because that would change the files they're working on.
+export function mergeIntoMain(repoPath: string, commit: string, branch: string, mainBranch: string): MergeResult {
+  const mainRef = `refs/heads/${mainBranch}`;
+  if (!refExists(repoPath, mainRef)) {
+    throw new Error(`Main branch "${mainBranch}" does not exist in ${repoPath}.`);
+  }
+  if (isAncestor(repoPath, commit, mainRef)) {
+    return { mainBranch, commit: revParse(repoPath, mainRef), alreadyMerged: true };
+  }
+  if (tryGit(repoPath, ["symbolic-ref", "--quiet", "--short", "HEAD"]) === mainBranch) {
+    throw new Error(
+      `Refused to merge into ${mainBranch}: it's checked out and there's no remote, so your files would change. `
+      + `Merge ${branch} yourself, or switch branches first next time.`,
+    );
   }
 
-  if (!remote) return { pushed: false };
-  assertSafeRemoteArg(remote, "remote");
-
-  const configuredMerge = tryGit(repoPath, ["config", "--get", `branch.${mainBranch}.merge`]);
-  const remoteRef = configuredMerge?.startsWith("refs/heads/")
-    ? configuredMerge
-    : `refs/heads/${mainBranch}`;
-  assertSafeRemoteArg(remoteRef, "remote ref");
-
+  const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "incident-merge-")));
   try {
-    execFileSync("git", ["-C", repoPath, "push", remote, `refs/heads/${mainBranch}:${remoteRef}`], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: PUSH_TIMEOUT_MS,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    });
-  } catch (error) {
-    throw new Error(`Could not push "${mainBranch}" to "${remote}": ${gitErrorDetail(error)}`);
+    git(repoPath, ["worktree", "add", tempDir, mainBranch]);
+    merge(tempDir, commit, branch, mainBranch);
+    return { mainBranch, commit: revParse(tempDir, "HEAD"), alreadyMerged: false };
+  } finally {
+    removeWorktree(repoPath, tempDir);
   }
-
-  return { pushed: true, remote };
 }
 
 // Checks out a commit in a throwaway detached worktree and passes the app's
@@ -177,34 +181,10 @@ export function resolveDeployDir(worktreeDir: string, root?: string): string {
   return realCandidate;
 }
 
-function findPendingOperation(cwd: string): string | undefined {
-  for (const name of PENDING_GIT_PATHS) {
-    const rawPath = tryGit(cwd, ["rev-parse", "--git-path", name]);
-    if (rawPath && existsSync(resolve(cwd, rawPath))) {
-      return name;
-    }
-  }
-  return undefined;
-}
-
-function runMergeOrAbort(cwd: string, fixRef: string, branch: string, mainBranch: string): void {
-  // Never abort a merge that was already in progress before we ran `git merge`.
-  const hadMergeHead = refExists(cwd, "MERGE_HEAD");
-  if (hadMergeHead) {
-    throw new Error(`Refused to merge into ${mainBranch}: ${cwd} already has an unfinished merge.`);
-  }
-
+function merge(cwd: string, commit: string, branch: string, mainBranch: string): void {
   try {
-    git(cwd, ["merge", "--no-edit", fixRef]);
+    git(cwd, ["merge", "--no-edit", "-m", `Merge branch '${branch}'`, commit]);
   } catch (error) {
-    // Only abort the merge if this call created MERGE_HEAD.
-    if (!hadMergeHead && refExists(cwd, "MERGE_HEAD")) {
-      try {
-        git(cwd, ["merge", "--abort"]);
-      } catch {
-        // Best-effort abort.
-      }
-    }
     throw new Error(`Could not merge "${branch}" into "${mainBranch}": ${gitErrorDetail(error)}`);
   }
 }
@@ -218,8 +198,8 @@ function removeWorktree(repoPath: string, dir: string): void {
   rmSync(dir, { recursive: true, force: true });
 }
 
-function localBranchExists(repoPath: string, branch: string): boolean {
-  return refExists(repoPath, `refs/heads/${branch}`);
+function branchExists(repoPath: string, branch: string): boolean {
+  return refExists(repoPath, `refs/heads/${branch}`) || refExists(repoPath, `refs/remotes/origin/${branch}`);
 }
 
 function refExists(repoPath: string, ref: string): boolean {
@@ -264,6 +244,15 @@ function git(repoPath: string, args: string[]): string {
   return execFileSync("git", ["-C", repoPath, ...args], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+// Never stops to ask for a password, and gives up rather than hanging.
+function gitOverNetwork(cwd: string, args: string[]): void {
+  execFileSync("git", ["-C", cwd, ...args], {
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: NETWORK_TIMEOUT_MS,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   });
 }
 

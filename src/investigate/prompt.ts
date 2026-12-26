@@ -36,7 +36,11 @@ export type CollectedEvidence = {
   recentCommits: RecentCommit[];
 };
 
-export function collectRecentCommits(repoPath: string, limit = DEFAULT_RECENT_COMMITS): RecentCommit[] {
+export function collectRecentCommits(
+  repoPath: string,
+  limit = DEFAULT_RECENT_COMMITS,
+  from = "HEAD",
+): RecentCommit[] {
   const stdout = execFileSync(
     "git",
     [
@@ -49,6 +53,7 @@ export function collectRecentCommits(repoPath: string, limit = DEFAULT_RECENT_CO
       String(limit),
       "--format=%x1e%H%x1f%aI%x1f%s%x1f",
       "--name-only",
+      from,
     ],
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   );

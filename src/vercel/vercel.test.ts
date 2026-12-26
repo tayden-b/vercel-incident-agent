@@ -7,10 +7,12 @@ import { describe, test } from "node:test";
 import { Clock, FakeChecks, FakeInvestigator, FakeMessenger, FakePageCheck, FakeWatch } from "../fakes.ts";
 import { tick } from "../loop.ts";
 import { Store, type StoredIncident } from "../store.ts";
+import { formatIncidentDetail } from "../tell/cli.ts";
+import { createWords } from "../tell/words.ts";
 import type { Deployment, Project, Signal } from "../types.ts";
-import { runCommand, type CommandResult, type RunCommand, type VercelReader } from "../watch/index.ts";
-import { detectMainBranch, resolveDeployDir } from "./git.ts";
-import { createVercel } from "./index.ts";
+import { createPageCheck, runCommand, type CommandResult, type RunCommand, type VercelReader } from "../watch/index.ts";
+import { detectMainBranch, fetchMain, resolveDeployDir } from "./git.ts";
+import { createVercel, isPretend } from "./index.ts";
 
 type Call = { command: string; args: string[]; cwd?: string; timeoutMs?: number };
 
@@ -78,8 +80,12 @@ function createTestRepo(options: {
     git(dir, "commit", "-m", "Conflicting commit on main");
   }
 
-  if (options.checkoutBranch && options.checkoutBranch !== mainBranch) {
-    git(dir, "checkout", "-b", options.checkoutBranch);
+  // As if it had been previewed.
+  git(dir, "update-ref", `refs/incident-agent/previewed/${fixBranch}`, fixBranch);
+
+  const checkoutBranch = options.checkoutBranch ?? "wip/other-work";
+  if (checkoutBranch !== mainBranch) {
+    git(dir, "checkout", "-b", checkoutBranch);
   }
 
   const project: Project = {
@@ -553,7 +559,7 @@ describe("createVercel.ship", () => {
       assert.equal(shipped.live, true);
 
       // Fix was merged into local main so the next push doesn't undo it.
-      assert.equal(readFileSync(join(repo.dir, "app.txt"), "utf8").trim(), "version=fixed");
+      assert.equal(git(repo.dir, "show", "main:app.txt"), "version=fixed");
       // Only deploy ran; promote wasn't needed because it went live by itself.
       assert.equal(calls.length, 1);
       assert.deepEqual(calls[0]!.args, [
@@ -747,7 +753,7 @@ describe("createVercel.ship", () => {
     }
   });
 
-  test("fails cleanly if an async production build fails or times out while building", async () => {
+  test("reports a failed async production build, and fails cleanly if it never finishes", async () => {
     const clock = new Clock();
     const repo = createTestRepo();
     const { store, cleanup: cleanupStore } = makeStore([approvedIncident("fix/checkout-env")]);
@@ -775,10 +781,9 @@ describe("createVercel.ship", () => {
         sleep: async () => {},
         now: clock.now,
       });
-      await assert.rejects(
-        () => failVercel.ship(repo.project, "fix/checkout-env"),
-        /production build failed/,
-      );
+      const failed = await failVercel.ship(repo.project, "fix/checkout-env");
+      assert.equal(failed.state, "failed");
+      assert.equal(failed.live, false);
 
       // Case 2: stays building past deployTimeoutMs.
       const stuckList: Deployment[] = [
@@ -858,53 +863,98 @@ describe("createVercel.ship", () => {
         now: clock.now,
       });
 
+      const localBefore = git(repo.dir, "rev-parse", "main");
       const shipped = await vercel.ship(repo.project, "fix/checkout-env");
       assert.equal(shipped.live, true);
-      assert.equal(git(remoteDir, "rev-parse", "refs/heads/main"), git(repo.dir, "rev-parse", "refs/heads/main"));
       assert.equal(git(remoteDir, "show", "main:app.txt"), "version=fixed");
+      // The person's own branch and files are left alone.
+      assert.equal(git(repo.dir, "rev-parse", "main"), localBefore);
+      assert.equal(git(repo.dir, "show", "main:app.txt"), "version=broken");
 
-      // Now simulate another checkout pushing ahead on origin/main so our next push is rejected.
-      const otherDir = makeTempDir("incident-vercel-other-");
-      try {
-        git(otherDir, "clone", remoteDir, ".");
-        git(otherDir, "config", "user.name", "Other User");
-        git(otherDir, "config", "user.email", "other@example.com");
-        writeFileSync(join(otherDir, "other.txt"), "from another checkout\n");
-        git(otherDir, "add", ".");
-        git(otherDir, "commit", "-m", "Commit from another checkout");
-        git(otherDir, "push", "origin", "main");
+      // The remote refuses the next push.
+      const hook = join(remoteDir, "hooks", "pre-receive");
+      writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      git(remoteDir, "config", "core.hooksPath", join(remoteDir, "hooks"));
+      git(repo.dir, "checkout", "-b", "fix/second");
+      writeFileSync(join(repo.dir, "second.txt"), "second fix\n");
+      git(repo.dir, "add", ".");
+      git(repo.dir, "commit", "-m", "Second fix");
+      git(repo.dir, "update-ref", "refs/incident-agent/previewed/fix/second", "HEAD");
+      git(repo.dir, "checkout", "main");
+      store.save(approvedIncident("fix/second", { id: "practice-shop-second" }));
 
-        // Create a second fix branch locally and approve it.
-        git(repo.dir, "checkout", "-b", "fix/second");
-        writeFileSync(join(repo.dir, "second.txt"), "second fix\n");
-        git(repo.dir, "add", ".");
-        git(repo.dir, "commit", "-m", "Second fix");
-        git(repo.dir, "checkout", "main");
-        store.save(approvedIncident("fix/second", { id: "practice-shop-second" }));
+      const { run: noDeployRun, calls: noDeployCalls } = mockRunner(() => {
+        throw new Error("vercel deploy must not run if git push failed");
+      });
+      const failingPushVercel = createVercel({
+        store,
+        reader: makeReader(() => deployments),
+        dryRun: false,
+        run: noDeployRun,
+        now: clock.now,
+      });
 
-        const { run: noDeployRun, calls: noDeployCalls } = mockRunner(() => {
-          throw new Error("vercel deploy must not run if git push failed");
-        });
-        const failingPushVercel = createVercel({
-          store,
-          reader: makeReader(() => deployments),
-          dryRun: false,
-          run: noDeployRun,
-          now: clock.now,
-        });
-
-        await assert.rejects(
-          () => failingPushVercel.ship(repo.project, "fix/second"),
-          /Merged fix\/second into main.*pushing main failed.*Could not push "main" to "origin"/,
-        );
-        assert.equal(noDeployCalls.length, 0);
-      } finally {
-        rmSync(otherDir, { recursive: true, force: true });
-      }
+      await assert.rejects(
+        () => failingPushVercel.ship(repo.project, "fix/second"),
+        /Could not push "main" to "origin"/,
+      );
+      assert.equal(noDeployCalls.length, 0);
+      assert.equal(git(repo.dir, "worktree", "list").split("\n").length, 1);
     } finally {
       cleanupStore();
       repo.cleanup();
       rmSync(remoteDir, { recursive: true, force: true });
+    }
+  });
+
+  test("sends the approved fix and nothing else when local main has unpushed work and is behind", async () => {
+    const repo = createTestRepo({ checkoutBranch: "main" });
+    const remoteDir = makeTempDir("incident-vercel-origin-");
+    const otherDir = makeTempDir("incident-vercel-other-");
+    const { store, cleanup: cleanupStore } = makeStore([approvedIncident("fix/checkout-env")]);
+    const commitFile = (dir: string, name: string) => {
+      writeFileSync(join(dir, name), `${name}\n`);
+      git(dir, "add", name);
+      git(dir, "commit", "-m", `Add ${name}`);
+    };
+    try {
+      git(remoteDir, "init", "--bare", "-b", "main");
+      git(repo.dir, "remote", "add", "origin", remoteDir);
+      git(repo.dir, "push", "-u", "origin", "main");
+      // Someone else pushes, so local main is behind without knowing it.
+      git(otherDir, "clone", remoteDir, ".");
+      git(otherDir, "config", "user.name", "Other User");
+      git(otherDir, "config", "user.email", "other@example.com");
+      commitFile(otherDir, "theirs.txt");
+      git(otherDir, "push", "origin", "main");
+      // The person has an unpushed commit, and a half-finished edit.
+      commitFile(repo.dir, "unpushed.txt");
+      writeFileSync(join(repo.dir, "app.txt"), "half-finished\n");
+      const before = [git(repo.dir, "rev-parse", "main"), git(repo.dir, "status", "--porcelain")];
+
+      let deployedFiles: boolean[] = [];
+      const { run } = mockRunner((call) => {
+        if (call.args[0] === "deploy") deployedFiles = ["theirs.txt", "unpushed.txt"].map((name) => existsSync(join(call.cwd!, name)));
+        return {
+          stdout: JSON.stringify({ id: "dpl_1", url: "one.example.com", readyState: "READY", target: "production" }),
+          stderr: "",
+          exitCode: 0,
+        };
+      });
+      const vercel = createVercel({ store, reader: makeReader(() => []), dryRun: false, run });
+      await vercel.ship(repo.project, "fix/checkout-env");
+
+      assert.deepEqual(deployedFiles, [true, false]);
+      assert.equal(git(remoteDir, "show", "main:app.txt"), "version=fixed");
+      assert.equal(git(remoteDir, "show", "main:theirs.txt"), "theirs.txt");
+      assert.doesNotMatch(git(remoteDir, "log", "--format=%s", "main"), /unpushed/);
+      assert.deepEqual([git(repo.dir, "rev-parse", "main"), git(repo.dir, "status", "--porcelain")], before);
+      assert.equal(readFileSync(join(repo.dir, "app.txt"), "utf8"), "half-finished\n");
+    } finally {
+      cleanupStore();
+      repo.cleanup();
+      rmSync(remoteDir, { recursive: true, force: true });
+      rmSync(otherDir, { recursive: true, force: true });
     }
   });
 
@@ -924,7 +974,7 @@ describe("createVercel.ship", () => {
         /Merged fix\/checkout-env into main.*deploying to production failed.*Vercel service unavailable/,
       );
       // The merge did happen, which is why the error explicitly warns about main.
-      assert.equal(readFileSync(join(repo.dir, "app.txt"), "utf8").trim(), "version=fixed");
+      assert.equal(git(repo.dir, "show", "main:app.txt"), "version=fixed");
     } finally {
       cleanupStore();
       repo.cleanup();
@@ -1015,9 +1065,84 @@ describe("createVercel.ship", () => {
     }
   });
 
-  test("refuses dirty main checkout, preserves pre-existing pending merges, and aborts its own merge conflicts", async () => {
-    const dirtyRepo = createTestRepo();
-    const pendingMergeRepo = createTestRepo();
+  test("ships the commit that was previewed, not commits added to the branch afterwards", async () => {
+    const repo = createTestRepo();
+    const { store, cleanup: cleanupStore } = makeStore([approvedIncident("fix/checkout-env")]);
+    try {
+      const { run } = mockRunner((call) => {
+        if (call.args[0] !== "deploy") return { stdout: "", stderr: "", exitCode: 0 };
+        const prod = call.args.includes("--prod");
+        if (prod) assert.equal(existsSync(join(call.cwd!, "unreviewed.txt")), false);
+        const id = prod ? "dpl_prod" : "dpl_preview";
+        return {
+          stdout: JSON.stringify({ id, url: `${id}.example.com`, readyState: "READY", target: prod ? "production" : null }),
+          stderr: "",
+          exitCode: 0,
+        };
+      });
+      const vercel = createVercel({ store, reader: makeReader(() => []), dryRun: false, run });
+      await vercel.preview(repo.project, "fix/checkout-env");
+
+      git(repo.dir, "checkout", "fix/checkout-env");
+      writeFileSync(join(repo.dir, "unreviewed.txt"), "added after approval\n");
+      git(repo.dir, "add", "unreviewed.txt");
+      git(repo.dir, "commit", "-m", "Added after the preview");
+      git(repo.dir, "checkout", "wip/other-work");
+
+      await vercel.ship(repo.project, "fix/checkout-env");
+      assert.equal(git(repo.dir, "show", "main:app.txt"), "version=fixed");
+      assert.doesNotMatch(git(repo.dir, "log", "--format=%s", "main"), /after the preview/);
+
+      // Without a preview there's nothing anyone approved.
+      git(repo.dir, "update-ref", "-d", "refs/incident-agent/previewed/fix/checkout-env");
+      await assert.rejects(() => vercel.ship(repo.project, "fix/checkout-env"), /never previewed/);
+    } finally {
+      cleanupStore();
+      repo.cleanup();
+    }
+  });
+
+  test("uses origin's main branch whatever the local one tracks", async () => {
+    const repo = createTestRepo();
+    const remoteDir = makeTempDir("incident-vercel-origin-");
+    const { store, cleanup: cleanupStore } = makeStore([approvedIncident("fix/checkout-env")]);
+    try {
+      git(remoteDir, "init", "--bare", "-b", "main");
+      git(repo.dir, "remote", "add", "origin", remoteDir);
+      git(repo.dir, "push", "origin", "main");
+      // origin/staging is ahead with something that mustn't reach production.
+      git(repo.dir, "checkout", "-b", "staging", "main");
+      writeFileSync(join(repo.dir, "staging.txt"), "not for production\n");
+      git(repo.dir, "add", "staging.txt");
+      git(repo.dir, "commit", "-m", "Staging only");
+      git(repo.dir, "push", "origin", "staging");
+      git(repo.dir, "checkout", "wip/other-work");
+      git(repo.dir, "branch", "--set-upstream-to=origin/staging", "main");
+      const stagingBefore = git(remoteDir, "rev-parse", "staging");
+
+      assert.equal(fetchMain(repo.dir).ref, "refs/remotes/origin/main");
+      const { run } = mockRunner((call) => {
+        if (call.args[0] === "deploy") assert.equal(existsSync(join(call.cwd!, "staging.txt")), false);
+        return {
+          stdout: JSON.stringify({ id: "dpl_1", url: "one.example.com", readyState: "READY", target: "production" }),
+          stderr: "",
+          exitCode: 0,
+        };
+      });
+      const vercel = createVercel({ store, reader: makeReader(() => []), dryRun: false, run });
+      await vercel.ship(repo.project, "fix/checkout-env");
+
+      assert.equal(git(remoteDir, "show", "main:app.txt"), "version=fixed");
+      assert.equal(git(remoteDir, "rev-parse", "staging"), stagingBefore);
+    } finally {
+      cleanupStore();
+      repo.cleanup();
+      rmSync(remoteDir, { recursive: true, force: true });
+    }
+  });
+
+  test("with no remote, never touches a checked-out main, and leaves nothing behind on a conflict", async () => {
+    const onMain = createTestRepo({ checkoutBranch: "main" });
     const conflictRepo = createTestRepo({ conflictOnMain: true });
     const { store, cleanup: cleanupStore } = makeStore([approvedIncident("fix/checkout-env")]);
     try {
@@ -1026,51 +1151,20 @@ describe("createVercel.ship", () => {
       });
       const vercel = createVercel({ store, reader: makeReader(() => []), dryRun: false, run });
 
-      writeFileSync(join(dirtyRepo.dir, "app.txt"), "uncommitted edit\n");
-      await assert.rejects(
-        () => vercel.ship(dirtyRepo.project, "fix/checkout-env"),
-        /uncommitted changes/,
-      );
+      const before = git(onMain.dir, "rev-parse", "main");
+      await assert.rejects(() => vercel.ship(onMain.project, "fix/checkout-env"), /it's checked out/);
+      assert.equal(git(onMain.dir, "rev-parse", "main"), before);
+      assert.equal(readFileSync(join(onMain.dir, "app.txt"), "utf8").trim(), "version=broken");
 
-      // Set up a pending merge on main whose resolved tree matches HEAD (clean status, MERGE_HEAD exists).
-      git(pendingMergeRepo.dir, "checkout", "-b", "user-feature");
-      writeFileSync(join(pendingMergeRepo.dir, "app.txt"), "version=user-feature\n");
-      git(pendingMergeRepo.dir, "add", ".");
-      git(pendingMergeRepo.dir, "commit", "-m", "User feature");
-      git(pendingMergeRepo.dir, "checkout", "main");
-      writeFileSync(join(pendingMergeRepo.dir, "app.txt"), "version=main-change\n");
-      git(pendingMergeRepo.dir, "add", ".");
-      git(pendingMergeRepo.dir, "commit", "-m", "Main change");
-      try {
-        git(pendingMergeRepo.dir, "merge", "--no-commit", "user-feature");
-      } catch {
-        // Expected conflict.
-      }
-      git(pendingMergeRepo.dir, "checkout", "--ours", "app.txt");
-      git(pendingMergeRepo.dir, "add", "app.txt");
-      // Working tree and index are now completely clean relative to HEAD, yet MERGE_HEAD exists!
-      assert.equal(git(pendingMergeRepo.dir, "status", "--porcelain"), "");
-      const mergeHeadBefore = git(pendingMergeRepo.dir, "rev-parse", "MERGE_HEAD");
-
-      await assert.rejects(
-        () => vercel.ship(pendingMergeRepo.project, "fix/checkout-env"),
-        /unfinished git operation \(MERGE_HEAD\)/,
-      );
-      // User's pending merge MUST still be intact (not aborted!).
-      assert.equal(git(pendingMergeRepo.dir, "rev-parse", "MERGE_HEAD"), mergeHeadBefore);
-
-      await assert.rejects(
-        () => vercel.ship(conflictRepo.project, "fix/checkout-env"),
-        /Could not merge/,
-      );
-      // Merge started by ship was aborted cleanly: working tree has no conflict markers or MERGE_HEAD.
+      const conflictBefore = git(conflictRepo.dir, "rev-parse", "main");
+      await assert.rejects(() => vercel.ship(conflictRepo.project, "fix/checkout-env"), /Could not merge/);
+      assert.equal(git(conflictRepo.dir, "rev-parse", "main"), conflictBefore);
       assert.equal(git(conflictRepo.dir, "status", "--porcelain"), "");
-      assert.throws(() => git(conflictRepo.dir, "rev-parse", "--verify", "MERGE_HEAD"));
+      assert.equal(git(conflictRepo.dir, "worktree", "list").split("\n").length, 1);
       assert.equal(calls.length, 0);
     } finally {
       cleanupStore();
-      dirtyRepo.cleanup();
-      pendingMergeRepo.cleanup();
+      onMain.cleanup();
       conflictRepo.cleanup();
     }
   });
@@ -1492,7 +1586,7 @@ describe("end-to-end with src/loop.ts", () => {
       clock.pass(2);
       await tick(deps);
       assert.equal(store.get(incident.id)!.state, "watching");
-      assert.equal(readFileSync(join(repo.dir, "app.txt"), "utf8").trim(), "version=fixed");
+      assert.equal(git(repo.dir, "show", "main:app.txt"), "version=fixed");
       assert.equal(deployments.find((d) => d.live)?.id, "dpl_shipped_1");
 
       // Round 3: 10 quiet minutes later, incident resolves.
@@ -1510,4 +1604,149 @@ describe("end-to-end with src/loop.ts", () => {
       repo.cleanup();
     }
   });
+});
+
+// The real loop and the real createVercel, with a live release that's broken.
+function loopWorld(dryRun: boolean, run: RunCommand, previewOpens = false) {
+  const clock = new Clock();
+  const repo = createTestRepo();
+  const { store, cleanup } = makeStore();
+  const deployments: Deployment[] = [
+    makeDeployment("dpl_bad", clock.ago(5), { live: true }),
+    makeDeployment("dpl_prev", clock.ago(60)),
+  ];
+  const investigator = new FakeInvestigator();
+  investigator.answers = [{
+    cause: "Checkout reads a renamed setting.",
+    evidence: [{ source: "logs", detail: "Missing setting" }],
+    outcome: "fixed",
+    branch: "fix/checkout-env",
+    changes: "Read the new setting.",
+  }];
+  const messenger = new FakeMessenger();
+  const watch = new FakeWatch();
+  const at = clock.now().toISOString();
+  watch.signals = [{
+    project: repo.project.name,
+    kind: "errors",
+    key: "errors:/api/checkout:missing",
+    summary: "Checkout is failing",
+    deploymentId: "dpl_bad",
+    seenAt: at,
+    logs: [{ at, level: "error", message: "Missing setting", deploymentId: "dpl_bad" }],
+  }];
+  const fetched: string[] = [];
+  const deps = {
+    projects: [repo.project],
+    store,
+    vercel: createVercel({ store, reader: makeReader(() => deployments), dryRun, run, now: clock.now, log: () => {} }),
+    investigator,
+    messenger,
+    pages: createPageCheck({
+      fetch: async (url) => {
+        fetched.push(String(url));
+        if (previewOpens) return new Response("ok");
+        throw new TypeError("fetch failed", { cause: new Error("getaddrinfo ENOTFOUND") });
+      },
+    }),
+    watch: watch.watch,
+    runChecks: new FakeChecks().run,
+    words: createWords({ dryRun }),
+    now: clock.now,
+  };
+  return {
+    clock, repo, store, deployments, investigator, messenger, watch, fetched,
+    run: () => tick(deps),
+    cleanup: () => {
+      cleanup();
+      repo.cleanup();
+    },
+  };
+}
+
+test("a dry run reaches fix ready, finishes after approval, and claims nothing changed", async () => {
+  const w = loopWorld(true, async (_command, args) => {
+    throw new Error(`A dry run must not run: vercel ${args.join(" ")}`);
+  });
+  try {
+    const mainBefore = git(w.repo.dir, "rev-parse", "main");
+    await w.run();
+    const [waiting] = w.store.list();
+    assert.equal(waiting!.state, "waiting_for_approval");
+    assert.equal(waiting!.attempts, 1);
+    assert.equal(waiting!.rolledBackTo, undefined);
+    assert.ok(isPretend(waiting!.previewUrl));
+    assert.match(w.messenger.sent.at(-1)!, /fix ready/);
+
+    w.store.decide(waiting!.id, "approve", w.clock.now());
+    await w.run();
+    // Nothing was fixed, so the problem goes on being seen, long past every timeout.
+    for (let i = 0; i < 4; i++) {
+      w.clock.pass(20);
+      w.watch.signals[0]!.seenAt = w.clock.now().toISOString(); // as the real watch does
+      await w.run();
+    }
+
+    assert.equal(w.store.list().length, 1);
+    const done = w.store.list()[0]!;
+    assert.equal(done.state, "resolved");
+    assert.equal(w.investigator.calls, 1);
+    assert.deepEqual(w.fetched, []);
+    assert.equal(git(w.repo.dir, "rev-parse", "main"), mainBefore);
+
+    assert.equal(w.messenger.sent.length, 3);
+    assert.ok(w.messenger.sent.every((text) => text.startsWith("[Dry run]")), w.messenger.sent.join("\n"));
+    assert.match(w.messenger.sent.at(-1)!, /Nothing was shipped or changed/);
+    const shown = [...w.messenger.sent, formatIncidentDetail(done, undefined)].join("\n");
+    assert.doesNotMatch(shown, /Rolled back|Rolling back|Deployed a preview|Shipped|is live|didn't work|and healthy/);
+    assert.match(shown, /Not shipped \(dry run\)/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("a production build that fails gets a second attempt, then the person", async () => {
+  let builds = 0;
+  const json = (id: string, readyState: string, target: string | null) =>
+    JSON.stringify({ id, url: `${id}.example.com`, readyState, target });
+  const w = loopWorld(false, async (_command, args) => {
+    if (args[0] === "rollback") {
+      for (const d of w.deployments) d.live = d.id === args[1];
+      return { stdout: "", stderr: "", exitCode: 0 };
+    }
+    if (!args.includes("--prod")) return { stdout: json("dpl_preview", "READY", null), stderr: "", exitCode: 0 };
+    const id = `dpl_ship_${++builds}`;
+    w.deployments.unshift(makeDeployment(id, w.clock.now().toISOString(), { state: "failed" }));
+    return { stdout: json(id, "ERROR", "production"), stderr: "", exitCode: 1 };
+  }, true);
+  const failedBuild = (id: string): Signal => ({
+    project: w.repo.project.name,
+    kind: "deploy_failed",
+    key: `build:${id}`,
+    summary: "Production build failed",
+    deploymentId: id,
+    seenAt: w.clock.now().toISOString(),
+    logs: [],
+  });
+  try {
+    await w.run();
+    for (const attempt of [1, 2]) {
+      const [incident] = w.store.list();
+      assert.equal(incident!.state, "waiting_for_approval");
+      assert.equal(incident!.attempts, attempt);
+      w.store.decide(incident!.id, "approve", w.clock.now());
+      w.watch.signals = [];
+      await w.run();
+      w.watch.signals = [failedBuild(`dpl_ship_${attempt}`)];
+      w.clock.pass(2);
+      await w.run();
+      assert.equal(w.store.list().length, 1, "our own failed build isn't a new incident");
+    }
+    assert.equal(w.store.list()[0]!.state, "needs_person");
+    assert.equal(w.investigator.calls, 2);
+    assert.ok(w.messenger.sent.some((text) => /didn't build in production.*Trying once more/s.test(text)));
+    assert.ok(!w.messenger.sent.some((text) => /partway/.test(text)));
+  } finally {
+    w.cleanup();
+  }
 });

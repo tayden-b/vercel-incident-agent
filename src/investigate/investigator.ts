@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isSafeBranch } from "../rules.ts";
 import type { Diagnosis, Incident, Investigator, Project } from "../types.ts";
+import { fetchMain } from "../vercel/git.ts";
 import { buildEvidence, buildPrompt, collectRecentCommits, EVIDENCE_FILENAME } from "./prompt.ts";
 import { DIAGNOSIS_SCHEMA, parseDiagnosisOutput } from "./schema.ts";
 import { verifyFixBranch } from "./verify.ts";
@@ -169,7 +170,8 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
           stdio: ["ignore", "pipe", "pipe"],
         });
 
-      const baseCommit = git("rev-parse", "HEAD").trim();
+      // Start from what the site is deployed from, not from whatever is checked out.
+      const baseCommit = git("rev-parse", "--verify", `${fetchMain(project.path).ref}^{commit}`).trim();
       const suggestedBranch = pickFixBranch(project.path, incident);
       // Resolve symlinks (e.g. /tmp -> /private/tmp on macOS) so T3 sees the exact same path everywhere.
       const worktreeDir = realpathSync(mkdtempSync(join(tmpdir(), "incident-investigate-")));
@@ -184,7 +186,7 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
       try {
         git("worktree", "add", "-b", suggestedBranch, worktreeDir, baseCommit);
 
-        const recentCommits = collectRecentCommits(project.path, resolvedOptions.recentCommitLimit);
+        const recentCommits = collectRecentCommits(project.path, resolvedOptions.recentCommitLimit, baseCommit);
         const evidence = buildEvidence(project, incident, recentCommits);
         writeNewFileNoFollow(join(worktreeDir, EVIDENCE_FILENAME), JSON.stringify(evidence, null, 2));
 
