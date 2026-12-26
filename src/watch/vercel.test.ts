@@ -43,17 +43,23 @@ function mockRunner(handler: (call: Call) => CommandResult | Promise<CommandResu
 }
 
 describe("VercelReader.deployments", () => {
+  // Answers the list, and says which deployment the production address points at.
+  const answers = (list: string, live = "dpl_prod_ready_002") => mockRunner((call) => ({
+    stdout: call.args[1]!.startsWith("/v13/")
+      ? JSON.stringify({ id: live, url: `${live}.example.com`, readyState: "READY", target: "production", createdAt: 1_700_000_000_000 })
+      : list,
+    stderr: "",
+    exitCode: 0,
+  }));
+
   test("parses sample deployments newest-first and passes explicit project arg", async () => {
-    const { run, calls } = mockRunner(() => ({
-      stdout: sample("deployments.json"),
-      stderr: "",
-      exitCode: 0,
-    }));
+    const { run, calls } = answers(sample("deployments.json"));
     const reader = createVercelReader({ run, timeoutMs: 12_000, scope: "example-team" });
 
     const list = await reader.deployments(project);
 
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]!.args[1], "/v13/deployments/shop.example.com");
     assert.equal(calls[0]!.command, "vercel");
     assert.deepEqual(calls[0]!.args, [
       "api",
@@ -103,20 +109,27 @@ describe("VercelReader.deployments", () => {
       entry("dpl_uploading", "INITIALIZING", null),
       entry("dpl_live", "READY"),
     ];
-    const { run } = mockRunner(() => ({ stdout: JSON.stringify({ deployments }), stderr: "", exitCode: 0 }));
+    const { run } = answers(JSON.stringify({ deployments }), "dpl_live");
 
     const list = await createVercelReader({ run }).deployments(project);
     assert.deepEqual(list.map((d) => d.id), ["dpl_live"]);
   });
 
-  test("handles empty deployments list", async () => {
-    const { run } = mockRunner(() => ({
-      stdout: sample("deployments-empty.json"),
-      stderr: "",
-      exitCode: 0,
-    }));
-    const list = await createVercelReader({ run }).deployments(project);
-    assert.deepEqual(list, []);
+  test("marks the version visitors get, which after a rollback isn't the newest", async () => {
+    const list = await createVercelReader({ run: answers(sample("deployments.json"), "dpl_prod_ready_001").run }).deployments(project);
+    assert.deepEqual(list.filter((d) => d.live).map((d) => d.id), ["dpl_prod_ready_001"]);
+  });
+
+  test("adds the live version when it's too old to be on the list", async () => {
+    const list = await createVercelReader({ run: answers(sample("deployments-empty.json"), "dpl_old").run }).deployments(project);
+    assert.deepEqual(list.map((d) => [d.id, d.live]), [["dpl_old", true]]);
+  });
+
+  test("throws when it can't tell which version is live", async () => {
+    const { run } = mockRunner((call) => call.args[1]!.startsWith("/v13/")
+      ? { stdout: "", stderr: "Error: not found", exitCode: 1 }
+      : { stdout: sample("deployments.json"), stderr: "", exitCode: 0 });
+    await assert.rejects(() => createVercelReader({ run }).deployments(project), /not found/);
   });
 
   test("rejects empty stdout, malformed JSON, missing fields, and CLI failure", async () => {
@@ -130,7 +143,8 @@ describe("VercelReader.deployments", () => {
     ];
 
     for (const result of cases) {
-      const reader = createVercelReader({ run: async () => result });
+      const good = answers("").run;
+      const reader = createVercelReader({ run: async (c, args, o) => (args[1]!.startsWith("/v13/") ? good(c, args, o) : result) });
       await assert.rejects(() => reader.deployments(project));
     }
   });

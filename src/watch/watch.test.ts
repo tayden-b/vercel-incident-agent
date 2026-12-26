@@ -15,7 +15,7 @@ after(() => folders.forEach((folder) => rmSync(folder, { recursive: true, force:
 
 function makeStubs(clock = new Clock()) {
   let deploymentsList: Deployment[] = [
-    fakeDeployment("dpl_live", clock.ago(10)),
+    fakeDeployment("dpl_live", clock.ago(10), { live: true }),
     fakeDeployment("dpl_prev", clock.ago(120)),
   ];
   let buildLogsList: LogLine[] = [];
@@ -72,6 +72,10 @@ function makeStubs(clock = new Clock()) {
     pageResponses,
     setDeployments: (list: Deployment[]) => {
       deploymentsList = list;
+    },
+    goBackTo: async (id: string) => {
+      deploymentsList = deploymentsList.map((d) => ({ ...d, live: d.id === id }));
+      return deploymentsList.find((d) => d.live)!;
     },
     setBuildLogs: (logs: LogLine[]) => {
       buildLogsList = logs;
@@ -236,14 +240,11 @@ describe("createWatch", () => {
         return fakeDeployment("dpl_preview", stubs.clock.now().toISOString(), { target: "preview" });
       },
       async ship() {
-        const shipped = fakeDeployment(`dpl_ship_${++shippedCount}`, stubs.clock.now().toISOString());
-        stubs.setDeployments([shipped, ...(await stubs.vercel.deployments(fakeProject))]);
+        const shipped = fakeDeployment(`dpl_ship_${++shippedCount}`, stubs.clock.now().toISOString(), { live: true });
+        stubs.setDeployments([shipped, ...(await stubs.vercel.deployments(fakeProject)).map((d) => ({ ...d, live: false }))]);
         return shipped;
       },
-      async rollBack() {
-        const list = await stubs.vercel.deployments(fakeProject);
-        return list.filter((d) => d.target === "production" && d.state === "ready")[1]!;
-      },
+      rollBack: (_p, to) => stubs.goBackTo(to),
     };
 
     // Start with an error on dpl_live -> opens incident, rolls back, offers fix.
@@ -304,15 +305,13 @@ describe("createWatch", () => {
         return fakeDeployment("dpl_preview", stubs.clock.now().toISOString(), { target: "preview" });
       },
       async ship() {
-        const shipped = fakeDeployment("dpl_ship_broken", stubs.clock.now().toISOString());
-        stubs.setDeployments([shipped, ...(await stubs.vercel.deployments(fakeProject))]);
+        const shipped = fakeDeployment("dpl_ship_broken", stubs.clock.now().toISOString(), { live: true });
+        stubs.setDeployments([shipped, ...(await stubs.vercel.deployments(fakeProject)).map((d) => ({ ...d, live: false }))]);
         return shipped;
       },
-      async rollBack() {
-        const list = await stubs.vercel.deployments(fakeProject);
-        const target = list.filter((d) => d.target === "production" && d.state === "ready")[1]!;
-        rollbacks.push(target.id);
-        return target;
+      rollBack(_p, to) {
+        rollbacks.push(to);
+        return stubs.goBackTo(to);
       },
     };
 
@@ -354,7 +353,8 @@ describe("createWatch", () => {
     stubs.clock.pass(2);
     await tick(deps);
 
-    assert.equal(rollbacks.length, 2);
+    // Both times to the good version, never to the bad release in between.
+    assert.deepEqual(rollbacks, ["dpl_prev", "dpl_prev"]);
     assert.equal(store.get(incident.id)!.attempts, 2);
   });
 });

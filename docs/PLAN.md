@@ -135,7 +135,7 @@ Owns `practice-app/`.
 - Tests use a stand-in for the `t3` command. One log line tries to give Claude an order, and the test shows it's handled as text.
 
 **2C. Acting on Vercel.** MacBook Air. Owns `src/vercel/`.
-- `preview`, `ship` and `rollBack`. Read the current Vercel docs first. Shipping merges the fix into the project's main branch, so the next push doesn't undo it, and promotes it if it doesn't go live by itself. `rollBack` goes to the exact deployment it's given, or fails.
+- `preview`, `ship` and `rollBack`. Read the current Vercel docs first. Shipping merges the fix into the project's main branch, so the next push doesn't undo it, and promotes it if it doesn't go live by itself. `rollBack` goes to the exact deployment it's given, or fails. The `Vercel` it exports takes its reading half from `src/watch/`.
 - Every action is refused unless `src/rules.ts` allows it. A dry-run mode prints what it would do, and it's on by default.
 - Tested with a stand-in for the `vercel` command, including a failure halfway through shipping.
 
@@ -148,7 +148,7 @@ Owns `practice-app/`.
 ### Round 3
 
 **3A. Putting it together.** MacBook Pro. Owns `src/main.ts` and `scripts/`.
-- `npm start` reads the settings, joins the real parts to the loop and runs a round every two minutes. Only one copy can run at a time.
+- `npm start` reads the settings, joins the real parts to the loop and runs a round every two minutes. It gives `createPageCheck` a `run` only when it isn't a dry run, because getting past Vercel's login adds a key to the project's settings. Only one copy can run at a time.
 - In a dry run nothing on Vercel changes, and every text says it's a dry run. It never says something was rolled back or shipped when it wasn't.
 - A script that installs it as a background service on the Mac, and one that removes it.
 - Tests start it with fakes, including a second copy that refuses to start.

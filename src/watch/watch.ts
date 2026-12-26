@@ -2,6 +2,7 @@
 // Contract: empty list means healthy; throw if we couldn't look, so a partial
 // failure is never mistaken for health.
 import type { Watch } from "../loop.ts";
+import { liveNow } from "../rules.ts";
 import type { Deployment, LogLine, PageCheck, Project, Signal } from "../types.ts";
 import { deployFailedKey, errorKey, normalizePath, pageDownKey, pickBuildError, stripAnsi } from "./keys.ts";
 import type { VercelReader } from "./vercel.ts";
@@ -36,7 +37,7 @@ export function createWatch(deps: WatchDeps): Watch {
 
     const production = deployments.filter((d) => d.target === "production");
     const latestProd = production[0];
-    const liveProd = production.find((d) => d.state === "ready");
+    const liveProd = liveNow(deployments);
 
     const signals: Signal[] = [];
 

@@ -61,6 +61,31 @@ describe("PageCheck", () => {
     assert.match(result.detail, /timed out/i);
   });
 
+  describe("a page behind Vercel's login", () => {
+    const loginPage = async () => Object.defineProperty(new Response("Log in"), "url", { value: "https://vercel.com/login?next=x" });
+    const url = "https://preview.example.com/api/health";
+
+    test("never counts as loaded", async () => {
+      assert.deepEqual(await createPageCheck({ fetch: loginPage }).load(url), { ok: false, status: 200, detail: "behind Vercel's login" });
+      const refused = async () => new Response("", { status: 401, headers: { "set-cookie": "_vercel_sso_nonce=x" } });
+      assert.equal((await createPageCheck({ fetch: refused }).load(url)).detail, "behind Vercel's login");
+    });
+
+    test("is loaded through the Vercel command, which says what the page really answered", async () => {
+      const calls: string[][] = [];
+      const answer = (stdout: string, exitCode = 0) => createPageCheck({
+        fetch: loginPage,
+        run: async (_command, args) => (calls.push(args), { stdout, stderr: "no access", exitCode }),
+      }).load(url);
+      assert.deepEqual(await answer(`200 ${url}`), { ok: true, status: 200, detail: "HTTP 200" });
+      assert.deepEqual(calls[0]!.slice(0, 2), ["curl", url]);
+      assert.equal((await answer(`500 ${url}`)).ok, false);
+      assert.equal((await answer("200 https://vercel.com/login")).ok, false);
+      assert.equal((await answer("", 1)).ok, false);
+      assert.equal((await answer("")).ok, false);
+    });
+  });
+
   test("works against a real local HTTP server", async () => {
     const server = createServer((req, res) => {
       if (req.url === "/api/health") {

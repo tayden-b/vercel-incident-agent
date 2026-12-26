@@ -133,6 +133,13 @@ export function createVercelReader(options: VercelReaderOptions = {}): VercelRea
     return existsSync(dir) ? dir : undefined;
   };
 
+  const api = async (project: Project, path: string): Promise<string> => {
+    const args = ["api", path, "--raw", "--non-interactive", ...scopeArgs()];
+    const result = await run("vercel", args, { cwd: projectCwd(project), timeoutMs });
+    if (result.exitCode !== 0) throw cliError(`vercel api ${path.split("?")[0]}`, result);
+    return result.stdout;
+  };
+
   return {
     async deployments(project: Project): Promise<Deployment[]> {
       const targetProject = assertSafeArg(project.vercelProject, "vercelProject");
@@ -141,12 +148,13 @@ export function createVercelReader(options: VercelReaderOptions = {}): VercelRea
       // previews can't push a failed release off the page. Nothing reads previews
       // from this list.
       const query = `projectId=${encodeURIComponent(targetProject)}&target=production&limit=100`;
-      const args = ["api", `/v7/deployments?${query}`, "--raw", "--non-interactive", ...scopeArgs()];
-      const result = await run("vercel", args, { cwd: projectCwd(project), timeoutMs });
-      if (result.exitCode !== 0) {
-        throw cliError("vercel api deployments", result);
-      }
-      return parseDeploymentsOutput(result.stdout);
+      const host = assertSafeArg(new URL(project.url).host, "url");
+      const [list, live] = await Promise.all([
+        api(project, `/v7/deployments?${query}`),
+        // What the production address points at. After a rollback that isn't the newest build.
+        api(project, `/v13/deployments/${host}`),
+      ]);
+      return parseDeploymentsOutput(list, live);
     },
 
     async buildLogs(project: Project, deploymentId: string): Promise<LogLine[]> {
@@ -213,7 +221,7 @@ function cliError(label: string, result: CommandResult): Error {
   return new Error(`${label} failed (exit ${result.exitCode})${suffix}`);
 }
 
-function parseDeploymentsOutput(stdout: string): Deployment[] {
+function parseDeploymentsOutput(stdout: string, liveStdout: string): Deployment[] {
   const parsed = parseJson(stdout, "vercel api deployments");
   if (!isRecord(parsed) || !Array.isArray(parsed.deployments)) {
     throw new Error("Unexpected deployments JSON: expected an object with a deployments array");
@@ -222,6 +230,12 @@ function parseDeploymentsOutput(stdout: string): Deployment[] {
   const deployments = parsed.deployments
     .filter((item) => !neverRuns(item))
     .map((item, index) => parseDeployment(item, index));
+
+  const live = parseDeployment(parseJson(liveStdout, "vercel api live deployment"), "the live deployment");
+  // It can be older than everything on the page.
+  if (!deployments.some((d) => d.id === live.id)) deployments.push(live);
+  for (const d of deployments) d.live = d.id === live.id;
+
   // Always newest first, even if the CLI output wasn't sorted.
   deployments.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   return deployments;
@@ -235,24 +249,25 @@ function neverRuns(raw: unknown): boolean {
   return state === "CANCELED" || state === "BLOCKED" || raw.url === null;
 }
 
-function parseDeployment(raw: unknown, index: number): Deployment {
+function parseDeployment(raw: unknown, which: number | string): Deployment {
+  const where = typeof which === "number" ? `deployments[${which}]` : which;
   if (!isRecord(raw)) {
-    throw new Error(`Unexpected deployments JSON: deployments[${index}] must be an object`);
+    throw new Error(`Unexpected deployments JSON: ${where} must be an object`);
   }
   const id = nonEmptyString(raw.id) ?? nonEmptyString(raw.uid);
   if (!id) {
-    throw new Error(`Unexpected deployments JSON: deployments[${index}] is missing id`);
+    throw new Error(`Unexpected deployments JSON: ${where} is missing id`);
   }
   const rawUrl = nonEmptyString(raw.url);
   if (!rawUrl) {
-    throw new Error(`Unexpected deployments JSON: deployments[${index}] is missing url`);
+    throw new Error(`Unexpected deployments JSON: ${where} is missing url`);
   }
   const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
-  const state = mapDeploymentState(nonEmptyString(raw.state) ?? nonEmptyString(raw.readyState), index);
+  const state = mapDeploymentState(nonEmptyString(raw.state) ?? nonEmptyString(raw.readyState), where);
   const target = raw.target === "production" ? "production" : "preview";
-  const createdAt = toIsoTime(raw.createdAt ?? raw.created, `deployments[${index}].createdAt`);
+  const createdAt = toIsoTime(raw.createdAt ?? raw.created, `${where}.createdAt`);
 
-  const deployment: Deployment = { id, url, state, target, createdAt };
+  const deployment: Deployment = { id, url, state, target, createdAt, live: false };
   if (isRecord(raw.meta)) {
     const commit = firstString(
       raw.meta.githubCommitSha,
@@ -272,7 +287,7 @@ function parseDeployment(raw: unknown, index: number): Deployment {
   return deployment;
 }
 
-function mapDeploymentState(rawState: string | undefined, index: number): Deployment["state"] {
+function mapDeploymentState(rawState: string | undefined, where: string): Deployment["state"] {
   const upper = rawState?.toUpperCase();
   switch (upper) {
     case "READY":
@@ -287,7 +302,7 @@ function mapDeploymentState(rawState: string | undefined, index: number): Deploy
       return "failed";
     default:
       if (upper && upper.endsWith("_ERROR")) return "failed";
-      throw new Error(`Unexpected deployments JSON: deployments[${index}] has unknown state "${rawState ?? ""}"`);
+      throw new Error(`Unexpected deployments JSON: ${where} has unknown state "${rawState ?? ""}"`);
   }
 }
 
