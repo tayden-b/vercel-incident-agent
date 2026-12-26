@@ -78,7 +78,8 @@ describe("PageCheck", () => {
         run: async (_command, args) => (calls.push(args), { stdout, stderr: "no access", exitCode }),
       }).load(url);
       assert.deepEqual(await answer(`200 ${url}`), { ok: true, status: 200, detail: "HTTP 200" });
-      assert.deepEqual(calls[0]!.slice(0, 2), ["curl", url]);
+      // Any other flag here goes to curl, which refuses ones it doesn't know.
+      assert.deepEqual(calls[0]!.slice(0, 4), ["curl", url, "--yes", "--"]);
       assert.equal((await answer(`500 ${url}`)).ok, false);
       assert.equal((await answer("200 https://vercel.com/login")).ok, false);
       assert.equal((await answer("", 1)).ok, false);

@@ -65,7 +65,8 @@ async function loadPastLogin(run: RunCommand, url: string, timeoutMs: number) {
   const curl = ["--silent", "--location", "--max-time", String(Math.ceil(timeoutMs / 1000)), "--output", "/dev/null",
     "--write-out", "%{http_code} %{url_effective}"];
   try {
-    const result = await run("vercel", ["curl", url, "--yes", "--non-interactive", "--", ...curl], { timeoutMs: timeoutMs + 20_000 });
+    // No --non-interactive here: `vercel curl` hands it on to curl, which refuses it.
+    const result = await run("vercel", ["curl", url, "--yes", "--", ...curl], { timeoutMs: timeoutMs + 20_000 });
     const [, code, landed] = /(\d{3}) (https?:\/\/\S+)\s*$/.exec(result.stdout) ?? [];
     if (result.exitCode !== 0 || !code || !landed) {
       return { ok: false, status: 0, detail: `couldn't get past Vercel's login: ${result.stderr.trim().slice(0, 200)}` };
