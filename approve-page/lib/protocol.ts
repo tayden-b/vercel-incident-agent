@@ -17,7 +17,7 @@ export type SyncRequest = { dryRun: boolean; incidents: PageIncident[] };
 
 export type GivenAnswer = { id: string; attempt: number; answer: Answer; at: string };
 
-export type SyncReply = {
-  answers: GivenAnswer[];
-  productionHost?: string;     // so the Mac can check that address is private too
-};
+// Asked for first, so the Mac can check that address is private before it sends anything.
+export type PageInfo = { productionHost?: string };
+
+export type SyncReply = { answers: GivenAnswer[] };

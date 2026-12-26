@@ -134,8 +134,10 @@ test("with an approval page, an answer given there ships the fix, and the text p
 
   // The page, played by a few lines: it approves whatever is waiting.
   const page = (async (url: string, init?: RequestInit) => {
-    assert.equal(url, "https://approve.example");
-    if (init?.method !== "POST") return new Response("", { status: 401, headers: { "set-cookie": "_vercel_sso_nonce=1" } });
+    assert.match(url, /^https:\/\/approve\.example\/?$/);
+    const signedIn = new Headers(init?.headers).has("x-vercel-protection-bypass");
+    if (!signedIn) return new Response("", { status: 401, headers: { "set-cookie": "_vercel_sso_nonce=1" } });
+    if (init?.method !== "POST") return Response.json({ productionHost: "approve.example" });
     const { incidents } = JSON.parse(init.body as string);
     const answers = incidents
       .filter((i: { state: string }) => i.state === "waiting_for_approval")

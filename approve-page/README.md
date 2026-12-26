@@ -21,6 +21,8 @@ Run these from this folder.
 
 Then open the address on your phone and sign in to Vercel.
 
+Before sending anything, the Mac checks that both that address and the project's main one ask a stranger to sign in. If it can't tell, it doesn't use the page, and says why in its log. For that, leave **Automatically expose System Environment Variables** on, which is the default.
+
 Anyone with the bypass secret can approve a fix, so keep it as private as the Vercel login itself.
 
 ## What it sees

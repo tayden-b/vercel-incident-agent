@@ -1,9 +1,10 @@
-// One address does three things. A person's browser reads it (GET) and answers
-// with its buttons (a form POST). The Mac sends JSON and gets the answers back.
+// One address does it all. A person's browser reads it (GET) and answers with
+// its buttons (a form POST). The Mac asks which address is the main one (a GET
+// for JSON), then sends JSON and gets the answers back.
 //
 // There's no password here: Vercel's login sits in front of the whole project.
 // The Mac refuses to use the page if a stranger can open it.
-import type { Answer, GivenAnswer, SyncReply, SyncRequest } from "./protocol.ts";
+import type { Answer, GivenAnswer, PageInfo, SyncReply, SyncRequest } from "./protocol.ts";
 import type { Storage } from "./storage.ts";
 import { renderPage, type Listing } from "./view.ts";
 
@@ -17,7 +18,11 @@ export type HandlerOptions = { storage: Storage; productionHost?: string; now?: 
 
 export function createHandler({ storage, productionHost, now = () => new Date() }: HandlerOptions) {
   return async (request: Request): Promise<Response> => {
-    if (request.method === "GET") return show(request);
+    if (request.method === "GET") {
+      if (request.headers.get("accept") !== "application/json") return show(request);
+      const info: PageInfo = { productionHost };
+      return Response.json(info, { headers: { "cache-control": "no-store" } });
+    }
     if (request.method !== "POST") return text(405, "Not allowed.");
 
     const type = (request.headers.get("content-type") ?? "").split(";")[0]!.trim();
@@ -69,7 +74,7 @@ export function createHandler({ storage, productionHost, now = () => new Date() 
       const answer = await answerFor(incident.id, incident.attempts);
       if (answer) answers.push(answer);
     }
-    const reply: SyncReply = { answers, productionHost };
+    const reply: SyncReply = { answers };
     return Response.json(reply, { headers: { "cache-control": "no-store" } });
   }
 

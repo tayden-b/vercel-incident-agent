@@ -1,6 +1,6 @@
 // The Mac's half of approving from a phone: send the page what's going on, and
 // record the answers it has. The Mac always does the asking.
-import type { GivenAnswer, PageIncident, SyncReply, SyncRequest } from "../../approve-page/lib/protocol.ts";
+import type { GivenAnswer, PageIncident, PageInfo, SyncReply, SyncRequest } from "../../approve-page/lib/protocol.ts";
 import type { Store, StoredIncident } from "../store.ts";
 import { cleanInline } from "../tell/words.ts";
 import { isPretend } from "../vercel/dry-run.ts";
@@ -25,30 +25,41 @@ export function createPhone(options: PhoneOptions): { sync(): Promise<void> } {
   const stranger = createPageCheck({ fetch: doFetch }); // no way past the login
   let lastProblem = "";
 
-  async function exchange(): Promise<void> {
-    // The login is the page's only lock. If it's off, anyone could press
-    // Approve, so send nothing and believe nothing.
-    const front = await stranger.load(url);
-    if (front.detail !== "behind Vercel's login") {
-      throw new Error(`It isn't behind Vercel's login (${front.detail}), so I'm not using it.`);
-    }
+  // The login is the page's only lock. Unless a stranger is positively asked to
+  // sign in, anyone might be able to press Approve.
+  async function mustBeLocked(address: string): Promise<void> {
+    const seen = await stranger.load(address);
+    if (seen.detail === "behind Vercel's login") return;
+    throw new Error(`I can't confirm ${address} is behind Vercel's login (${seen.detail}), so I'm not using the page. `
+      + "Protect All Deployments.");
+  }
 
-    const request: SyncRequest = { dryRun, incidents: forThePage(store) };
+  async function ask(init: RequestInit & { headers: Record<string, string> }): Promise<unknown> {
     const response = await doFetch(url, {
-      method: "POST",
+      ...init,
       redirect: "error", // never carry the secret somewhere else
-      headers: { "content-type": "application/json", "x-vercel-protection-bypass": bypassSecret },
-      body: JSON.stringify(request),
+      headers: { ...init.headers, "x-vercel-protection-bypass": bypassSecret },
       signal: AbortSignal.timeout(20_000),
     });
     if (!response.ok) throw new Error(`It answered ${response.status}. Check the bypass secret and the database.`);
-    const reply = (await response.json()) as SyncReply;
+    return response.json();
+  }
 
-    // "Standard Protection" locks other addresses but leaves this one open.
-    if (reply.productionHost && (await stranger.load(`https://${reply.productionHost}/`)).ok) {
-      throw new Error(`Anyone can open https://${reply.productionHost}, so I'm ignoring its answers. `
-        + "Protect All Deployments.");
+  async function exchange(): Promise<void> {
+    await mustBeLocked(url);
+    // "Standard Protection" locks other addresses but leaves the main one open,
+    // so check that one too before sending anything.
+    const { productionHost } = (await ask({ headers: { accept: "application/json" } })) as PageInfo;
+    if (!productionHost) {
+      throw new Error("It didn't say what its main address is, so I'm not using it. "
+        + "Turn on System Environment Variables in the page's project.");
     }
+    await mustBeLocked(`https://${productionHost}/`);
+
+    const request: SyncRequest = { dryRun, incidents: forThePage(store) };
+    const reply = (await ask({
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
+    })) as SyncReply;
     for (const answer of reply.answers) record(answer);
   }
 

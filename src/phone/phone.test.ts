@@ -25,7 +25,7 @@ function memoryStorage(): Storage {
 async function setUp(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "phone-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const vercel = { locked: true, productionHost: undefined as string | undefined, seen: [] as string[] };
+  const vercel = { locked: true, productionHost: "locked.example" as string | undefined, seen: [] as string[] };
   let now = new Date("2026-12-26T12:00:00.000Z");
   const storage = memoryStorage();
 
@@ -52,9 +52,16 @@ async function setUp(t: TestContext) {
 
   const store = new Store(dir);
   const logs: string[] = [];
-  // The made-up production address is open to anyone.
-  const doFetch: typeof fetch = async (input, init) =>
-    String(input).startsWith("https://open.example") ? new Response("hello") : fetch(input, init);
+  // Made-up production addresses, each answering a stranger its own way.
+  const doFetch: typeof fetch = async (input, init) => {
+    switch (new URL(String(input)).hostname) {
+      case "locked.example": return new Response("", { status: 401, headers: { "set-cookie": "_vercel_sso_nonce=1" } });
+      case "open.example": return new Response("hello");
+      case "broken.example": return new Response("oops", { status: 500 });
+      case "slow.example": throw new DOMException("too slow", "TimeoutError");
+      default: return fetch(input, init);
+    }
+  };
   const phone = createPhone({ url, bypassSecret: "secret", store, dryRun: false, log: (l) => logs.push(l), fetch: doFetch });
 
   const browser = {
@@ -169,19 +176,28 @@ test("a page a stranger can open gets nothing and is believed about nothing", as
   assert.deepEqual(vercel.seen, ["GET", "GET"]); // nothing was sent
   assert.equal(store.decision("shop-1"), undefined);
   assert.equal(logs.length, 1); // said once
-  assert.match(logs[0]!, /isn't behind Vercel's login/);
+  assert.match(logs[0]!, /can't confirm .* is behind Vercel's login/);
 });
 
-test("an open production address means the answers are ignored", async (t) => {
-  const { store, phone, browser, logs, vercel } = await setUp(t);
-  store.save(waiting());
-  await phone.sync();
-  await browser.press(approve);
-  vercel.productionHost = "open.example";
-  await phone.sync();
-  assert.equal(store.decision("shop-1"), undefined);
-  assert.match(logs[0]!, /Protect All Deployments/);
-});
+for (const [what, host] of [
+  ["is open", "open.example"], ["has an error", "broken.example"], ["times out", "slow.example"], ["isn't named", undefined],
+] as const) {
+  test(`a production address that ${what} gets nothing and is believed about nothing`, async (t) => {
+    const { store, phone, browser, logs, vercel } = await setUp(t);
+    store.save(waiting());
+    await phone.sync();
+    await browser.press(approve);
+
+    vercel.productionHost = host;
+    store.save(waiting({ id: "shop-2" }));
+    vercel.seen.length = 0;
+    await phone.sync();
+    assert.deepEqual(vercel.seen, ["GET"]); // asked for the address, sent nothing
+    assert.equal(store.decision("shop-1"), undefined);
+    assert.doesNotMatch(await browser.read(), /value="shop-2"/);
+    assert.match(logs[0]!, /not using/);
+  });
+}
 
 test("the page being unreachable doesn't stop anything", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "phone-test-"));
