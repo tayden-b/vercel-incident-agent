@@ -5,6 +5,8 @@ export {
   fetchMain,
   mergeAndPush,
   mergeIntoMain,
+  previewedCommit,
+  rememberPreviewed,
   resolveDeployDir,
   withDetachedWorktree,
   type MainBranch,

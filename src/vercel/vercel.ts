@@ -14,7 +14,9 @@ import {
   type VercelReader,
 } from "../watch/index.ts";
 import { pretendUrl } from "./dry-run.ts";
-import { fetchMain, mergeAndPush, mergeIntoMain, withDetachedWorktree } from "./git.ts";
+import {
+  fetchMain, mergeAndPush, mergeIntoMain, previewedCommit, rememberPreviewed, withDetachedWorktree,
+} from "./git.ts";
 
 export const DEFAULT_DEPLOY_TIMEOUT_MS = 10 * 60_000;
 // Slightly above Vercel CLI's own 3m default timeout for rollback and promote.
@@ -109,6 +111,7 @@ export function createVercel(options: VercelOptions): Vercel {
             `Expected a preview deployment for ${project.name}, but Vercel deployed ${deployment.id} to production.`,
           );
         }
+        rememberPreviewed(project.path, branch, commit);
         return { ...deployment, target: "preview", live: false };
       });
     },
@@ -151,11 +154,13 @@ export function createVercel(options: VercelOptions): Vercel {
         };
       }
 
+      // What was previewed, not whatever the branch points at by now.
+      const approved = previewedCommit(project.path, branch);
       // With a remote, only the approved fix goes on top of what's already there.
       const main = fetchMain(project.path, mainBranchOption);
       const merged = main.remote
-        ? mergeAndPush(project.path, branch, main)
-        : mergeIntoMain(project.path, branch, main.branch);
+        ? mergeAndPush(project.path, approved, branch, main)
+        : mergeIntoMain(project.path, approved, branch, main.branch);
       const gitNote = `Merged ${branch} into ${main.branch} (${merged.commit.slice(0, 7)})`
         + (main.remote ? ` and pushed to ${main.remote}` : "");
 
