@@ -153,6 +153,12 @@ Owns `practice-app/`.
 - A script that installs it as a background service on the Mac, and one that removes it.
 - Tests start it with fakes, including a second copy that refuses to start.
 
+**3B. Only ship the fix.** MacBook Pro. Owns `src/investigate/`, `src/vercel/`, `src/loop.ts` and their tests.
+- An investigation starts from the main branch the site is deployed from (`origin/main` after a fetch, or local `main` when the repo has no remote), not from whatever branch happens to be checked out.
+- Shipping sends the approved fix and nothing else. If local `main` has commits that `origin/main` doesn't, or is behind it, don't ship or push them: merge the fix onto `origin/main` in a throwaway worktree and push that. Never change the branch or files the person is working on.
+- If a preview page can't be checked at all (Vercel's login, no internet), that isn't the fix's fault. Don't use up an attempt or investigate again. Say the fix is ready, and that the preview couldn't be opened.
+- Tests use real temporary repos, including one whose local `main` has unpushed work.
+
 ### Round 4
 
 **4A. Approve from a phone.** A private page that lists incidents and has Approve and Reject buttons, behind Vercel's own login. The Mac asks the page for answers; nothing connects to the Mac.
