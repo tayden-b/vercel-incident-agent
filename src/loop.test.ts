@@ -209,6 +209,29 @@ test("a rejected fix is never shipped, and the problem doesn't reopen until it h
   assert.equal(w.store.list().length, 2);
 });
 
+test("after a rollback, a new release that breaks the same way is a new incident", async () => {
+  const w = world();
+  w.watch.signals = [w.signal()];
+  await w.run();
+  w.store.decide(w.only().id, "reject");
+  await w.run();
+  const { rolledBackTo, signal } = w.only();
+  assert.ok(rolledBackTo && signal.deploymentId);
+
+  // Late lines from the bad release, or trouble on the restored one, are the same problem.
+  for (const deploymentId of [signal.deploymentId, rolledBackTo, undefined]) {
+    w.clock.pass(2);
+    w.watch.signals = [{ ...w.signal(), deploymentId }];
+    await w.run();
+    assert.equal(w.only().state, "rejected");
+  }
+
+  w.clock.pass(2);
+  w.watch.signals = [{ ...w.signal(), deploymentId: "dpl_newer" }];
+  await w.run();
+  assert.equal(w.store.list().length, 2);
+});
+
 describe("a fix that doesn't work", () => {
   for (const [name, breakIt] of [
     ["fails the checks", (w: World) => { w.checks.results = [false]; }],

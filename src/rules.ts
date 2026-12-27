@@ -96,7 +96,7 @@ export function mayShip(incident: StoredIncident | undefined, branch: string): A
 // Does this signal belong to an incident we already have?
 export function belongsTo(signal: Signal, incident: StoredIncident, now: Date): boolean {
   if (signal.project !== incident.project || !stillCounts(incident, now)) return false;
-  if (signal.key === incident.signal.key) return true;
+  if (signal.key === incident.signal.key) return !brokeAgain(signal, incident);
   // A finished incident only soaks up its own problem. Anything else is new.
   if (["resolved", "rejected", "needs_person"].includes(incident.state)) return false;
   if (!signal.deploymentId) return false;
@@ -105,6 +105,13 @@ export function belongsTo(signal: Signal, incident: StoredIncident, now: Date): 
   // One bad release often shows up in more than one way at once.
   return signal.deploymentId === incident.signal.deploymentId
     && minutesBetween(incident.openedAt, now) <= ONE_RELEASE_MINUTES;
+}
+
+// We gave up on this incident, but had put a working version back. So the same
+// problem on a release we've not seen is a new one, and needs a new rollback.
+function brokeAgain(signal: Signal, incident: StoredIncident): boolean {
+  if (!["rejected", "needs_person"].includes(incident.state) || !incident.rolledBackTo || !signal.deploymentId) return false;
+  return ![incident.signal.deploymentId, incident.rolledBackTo, incident.progress.shipped].includes(signal.deploymentId);
 }
 
 // Whether an incident still soaks up repeats of its problem.
