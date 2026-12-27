@@ -13,13 +13,14 @@ export {
   buildEvidence,
   buildPrompt,
   collectRecentCommits,
+  ANSWER_FILENAME,
   EVIDENCE_FILENAME,
   type CollectedEvidence,
   type RecentCommit,
 } from "./prompt.ts";
 export {
   DIAGNOSIS_SCHEMA,
-  parseDiagnosisOutput,
+  parseDiagnosis,
   validateDiagnosis,
 } from "./schema.ts";
 export {

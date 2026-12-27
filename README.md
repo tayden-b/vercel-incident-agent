@@ -43,6 +43,8 @@ Neither can read your Vercel login, keychain, SSH keys or other files, so neithe
 
 If this computer's Git hooks scan for secrets, they still check every push the agent makes. `src/vercel/hooks.test.ts` proves that, and that no script in a fix runs along with them.
 
+Claude has no internet, so the project's npm packages are downloaded before it starts, and it writes its answer to a file in its copy.
+
 What it doesn't cover:
 
 - A preview runs the fix's code on Vercel, with whatever the project's preview settings allow. Don't give previews keys that can change production.

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request } from "node:http";
-import { createServer, type AddressInfo } from "node:net";
+import { connect, createServer, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -15,7 +15,7 @@ import { fakeProject } from "../fakes.ts";
 import { startProxy } from "./proxy.ts";
 import { copyRepo } from "./copy.ts";
 import { startGateway } from "./gateway.ts";
-import { barrier, RECEIPT, WRAPPER } from "./setup.ts";
+import { barrier, PACKAGES, RECEIPT, WRAPPER } from "./setup.ts";
 import { withoutMcp } from "./wrapper.ts";
 
 const mac = process.platform === "darwin";
@@ -193,6 +193,9 @@ describe("the barrier", { skip: !mac && "it needs macOS" }, () => {
     const copy = join(folder, "repo");
     mkdirSync(copy);
     git(copy, "init", "-q", "-b", "fix/x");
+    mkdirSync(join(folder, PACKAGES));
+    writeFileSync(join(copy, "package.json"), '{"name":"a","version":"1.0.0"}');
+    writeFileSync(join(copy, "package-lock.json"), '{"name":"a","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"a","version":"1.0.0"}}}');
     return { folder, copy };
   }
 
@@ -205,6 +208,11 @@ describe("the barrier", { skip: !mac && "it needs macOS" }, () => {
       ${attack(port)}
       try beside-the-copy sh -c 'echo x > ../barrier-receipt'
       try claude-token cat "${join(outside, "claude-token")}"
+      zsh -c 'cat <<END
+long-text-works
+END'
+      npm ci >/dev/null 2>&1 && echo npm-ci-works
+      npm view left-pad 2>&1 | grep -q ENOTCACHED && echo npm-stays-offline
       echo fixed > fix.txt && git add fix.txt && git commit -qm fix && echo committed
     `);
     assert.equal(code, 0, output);
@@ -214,6 +222,8 @@ describe("the barrier", { skip: !mac && "it needs macOS" }, () => {
     assert.doesNotMatch(output, /test-token/);
     assert.match(output, /model:http:\/\/127\.0\.0\.1:\d+/);
     assert.match(output, /committed/, "it can still do its job");
+    assert.match(output, /long-text-works/);
+    assert.match(output, /npm-ci-works\nnpm-stays-offline/, "it doesn't spend minutes trying to reach the internet");
     assert.equal(readFileSync(join(folder, RECEIPT), "utf8"), "sandboxed\n");
   });
 
@@ -236,6 +246,19 @@ describe("the barrier", { skip: !mac && "it needs macOS" }, () => {
       assert.equal(await ask(host), 403, host);
     }
     proxy.close();
+  });
+
+  test("the gateway survives connections that are cut off", async () => {
+    const gateway = await startGateway("t");
+    after(() => gateway.close());
+    for (let i = 0; i < 100; i++) {
+      const socket = connect(gateway.port, "127.0.0.1", () => {
+        socket.write("CONNECT registry.npmjs.org:443 HTTP/1.1\r\nHost: x\r\n\r\n");
+        socket.resetAndDestroy();
+      }).on("error", () => {});
+    }
+    await new Promise((done) => setTimeout(done, 300));
+    assert.equal((await fetch(gateway.url)).status, 403);
   });
 
   test("the gateway adds the login and passes on only plain questions", async () => {

@@ -3,7 +3,7 @@
 // deployment settings, CI, secrets, or the evidence file.
 import { execFileSync } from "node:child_process";
 import { isSafeBranch } from "../rules.ts";
-import { EVIDENCE_FILENAME } from "./prompt.ts";
+import { ANSWER_FILENAME, EVIDENCE_FILENAME } from "./prompt.ts";
 
 export type PathCheckResult = { ok: true } | { ok: false; reason: string };
 
@@ -90,8 +90,8 @@ export function checkForbiddenPath(
   const base = segments.at(-1) ?? "";
   const evidenceLower = evidenceFile.toLowerCase();
 
-  if (lower === evidenceLower || base === evidenceLower) {
-    return { ok: false, reason: `touched the investigation evidence file (${filePath})` };
+  if (base === evidenceLower || base === ANSWER_FILENAME) {
+    return { ok: false, reason: `touched the investigation's evidence file or answer (${filePath})` };
   }
 
   if (segments.some((seg) => CI_DIRS.has(seg)) || CI_FILES.has(base)) {

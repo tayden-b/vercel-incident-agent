@@ -1,20 +1,21 @@
 // The real Investigator. Makes a throwaway copy of the repo, writes the
 // collected evidence into it, registers it temporarily with T3 Code, runs Claude
-// via `t3 thread start` with a Diagnosis-shaped JSON Schema, brings the fix
+// via `t3 thread start`, reads the answer it writes in the copy, brings the fix
 // branch back, verifies it before trusting it, and removes the temporary T3
 // project and copy. Claude runs behind the barrier (see src/barrier/).
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { copyRepo } from "../barrier/copy.ts";
-import { barrier as realBarrier, type Barrier } from "../barrier/setup.ts";
+import { barrier as realBarrier, PACKAGES, type Barrier } from "../barrier/setup.ts";
+import { installPackages } from "../checks.ts";
 import { isSafeBranch } from "../rules.ts";
 import type { Diagnosis, Incident, Investigator, Project } from "../types.ts";
 import { fetchMain } from "../vercel/git.ts";
-import { buildEvidence, buildPrompt, collectRecentCommits, EVIDENCE_FILENAME } from "./prompt.ts";
-import { DIAGNOSIS_SCHEMA, parseDiagnosisOutput } from "./schema.ts";
+import { ANSWER_FILENAME, buildEvidence, buildPrompt, collectRecentCommits, EVIDENCE_FILENAME } from "./prompt.ts";
+import { parseDiagnosis } from "./schema.ts";
 import { verifyFixBranch } from "./verify.ts";
 
 // Stop after 30 minutes: nothing else is watched meanwhile, and Vercel only keeps logs for an hour.
@@ -48,7 +49,8 @@ export type InvestigatorOptions = {
   modelOptions?: string[];
   baseDir?: string;
   recentCommitLimit?: number;
-  barrier?: Barrier; // a stand-in for tests
+  barrier?: Barrier; // these two are stand-ins for tests
+  install?: typeof installPackages;
 };
 
 // Runs the CLI command directly (no shell) in its own process group so a
@@ -152,6 +154,7 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
   const timeoutMs = options.timeoutMs ?? DEFAULT_INVESTIGATE_TIMEOUT_MS;
   const model = options.model ?? DEFAULT_CLAUDE_MODEL;
   const barrier = options.barrier ?? realBarrier;
+  const install = options.install ?? installPackages;
 
   if (!model.trim()) throw new Error("Investigator option 'model' must be non-empty.");
 
@@ -177,7 +180,6 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
       // Resolve symlinks (e.g. /tmp -> /private/tmp on macOS) so T3 sees the exact same path everywhere.
       const folder = realpathSync(mkdtempSync(join(tmpdir(), "incident-investigate-")));
       const worktreeDir = join(folder, "repo"); // the copy Claude works in
-      const schemaDir = realpathSync(mkdtempSync(join(tmpdir(), "incident-schema-")));
 
       let fetchedBranch: string | undefined;
       let keepBranch = false;
@@ -194,8 +196,11 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
         const evidence = buildEvidence(project, incident, recentCommits);
         writeNewFileNoFollow(join(worktreeDir, EVIDENCE_FILENAME), JSON.stringify(evidence, null, 2));
 
-        const schemaFile = join(schemaDir, "diagnosis.schema.json");
-        writeNewFileNoFollow(schemaFile, JSON.stringify(DIAGNOSIS_SCHEMA, null, 2));
+        // Only an answer Claude writes counts, not one that came with the repo.
+        rmSync(join(worktreeDir, ANSWER_FILENAME), { recursive: true, force: true });
+        appendFileSync(join(worktreeDir, ".git", "info", "exclude"), `\n${EVIDENCE_FILENAME}\n${ANSWER_FILENAME}\n`);
+
+        const installed = await install(project, worktreeDir, join(folder, PACKAGES));
 
         // Register the throwaway copy as a T3 project so `t3 thread start` can
         // resolve it even though it lives outside the user's main checkout.
@@ -209,8 +214,8 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
         }
         projectRegistered = true;
 
-        const prompt = buildPrompt(project, incident, suggestedBranch, EVIDENCE_FILENAME);
-        const startArgs = buildT3Args(incident, worktreeDir, schemaFile, resolvedOptions);
+        const prompt = buildPrompt(project, incident, suggestedBranch, EVIDENCE_FILENAME, installed);
+        const startArgs = buildT3Args(incident, worktreeDir, resolvedOptions);
 
         let result: CommandResult;
         try {
@@ -235,7 +240,7 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
         }
 
         barrier.held(folder);
-        const diagnosis = parseDiagnosisOutput(result.stdout);
+        const diagnosis = parseDiagnosis(readAnswer(worktreeDir));
 
         if (diagnosis.outcome === "fixed") {
           fetchedBranch = fetchFix(project.path, worktreeDir, diagnosis.branch!);
@@ -245,7 +250,6 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
 
         return diagnosis;
       } finally {
-        rmSync(schemaDir, { recursive: true, force: true });
 
         let projectRemoved = !projectRegistered;
         if (projectRegistered) {
@@ -307,6 +311,23 @@ function fetchFix(repoPath: string, copy: string, branch: string): string {
   return branch;
 }
 
+// Never follows a link, which could point at a file outside the copy.
+function readAnswer(copy: string): string {
+  let fd: number;
+  try {
+    fd = openSync(join(copy, ANSWER_FILENAME), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    throw new Error("Claude finished without writing an answer.");
+  }
+  try {
+    const about = fstatSync(fd);
+    if (!about.isFile() || about.size > 1024 * 1024) throw new Error("Claude's answer isn't an ordinary file.");
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // Creates a new file exclusively without following symlinks so a tracked symlink
 // in the repo can never redirect writes outside the worktree.
 function writeNewFileNoFollow(filePath: string, content: string): void {
@@ -354,7 +375,6 @@ function buildProjectRemoveArgs(worktreeDir: string, options: ResolvedOptions): 
 function buildT3Args(
   incident: Incident,
   worktreeDir: string,
-  schemaFile: string,
   options: ResolvedOptions,
 ): string[] {
   const attempt = Math.max(1, incident.attempts);
@@ -367,8 +387,6 @@ function buildT3Args(
     options.provider,
     "--model",
     options.model,
-    "--output-schema",
-    schemaFile,
     "--wait",
     "--json",
   ];

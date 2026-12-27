@@ -40,7 +40,10 @@ export function startGateway(token: string, upstream = "https://api.anthropic.co
       response.end();
     }
   });
-  server.on("connect", (_request, socket) => socket.end("HTTP/1.1 403 Forbidden\r\n\r\n"));
+  server.on("connect", (_request, socket) => {
+    socket.on("error", () => {}); // it hung up first, as npm does when it's stopped
+    socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+  });
 
   return new Promise((resolve, reject) => {
     server.on("error", reject);

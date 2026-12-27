@@ -92,6 +92,7 @@ export function scratch(proxyUrl: string): { dir: string; env: Record<string, st
     PATH: `${process.env.PATH ?? ""}:${dirname(process.execPath)}:/usr/bin:/bin`,
     HOME: home,
     TMPDIR: temp,
+    TMPPREFIX: join(temp, "zsh"), // where zsh keeps text passed with <<
     LANG: process.env.LANG ?? "en_US.UTF-8",
     SHELL: "/bin/sh",
     HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl, http_proxy: proxyUrl, https_proxy: proxyUrl,

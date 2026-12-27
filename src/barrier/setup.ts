@@ -7,6 +7,7 @@ import { assertBarrier } from "./sandbox.ts";
 
 export const WRAPPER = join(import.meta.dirname, "..", "..", "scripts", "claude-barrier");
 export const RECEIPT = "barrier-receipt";
+export const PACKAGES = "packages"; // what npm downloaded, beside the copy
 
 export type Barrier = {
   ready(t3Home?: string): string; // the T3 provider to use. Throws, saying what's missing

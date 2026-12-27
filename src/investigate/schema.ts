@@ -1,9 +1,8 @@
-// JSON Schema for `t3 thread start --output-schema` and validation of the
-// Diagnosis returned by Claude before the loop trusts it.
+// The JSON Schema Claude's answer has to match, and validation of the Diagnosis
+// before the loop trusts it.
 import type { Diagnosis } from "../types.ts";
 
-// Strict schema with nullable optional fields so structured-output providers
-// accept it without dropping fields. Nulls are stripped when parsing into Diagnosis.
+// Every field is required, and the optional ones can be null. Nulls are stripped when parsing into Diagnosis.
 export const DIAGNOSIS_SCHEMA = {
   type: "object",
   properties: {
@@ -53,40 +52,16 @@ export const DIAGNOSIS_SCHEMA = {
 
 const VALID_OUTCOMES = new Set<Diagnosis["outcome"]>(["fixed", "needs_person", "not_a_problem"]);
 
-// Parses stdout from `t3 thread start --output-schema ... --wait --json`.
-// T3 prints the schema-validated result under the `output` property.
-export function parseDiagnosisOutput(stdout: string): Diagnosis {
-  const trimmed = stdout.trim();
-  if (!trimmed) {
-    throw new Error("t3 thread start returned empty output.");
-  }
-
-  let envelope: unknown;
+// Parses the answer file Claude writes.
+export function parseDiagnosis(text: string): Diagnosis {
+  let raw: unknown;
   try {
-    envelope = JSON.parse(trimmed);
+    raw = JSON.parse(text);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`t3 thread start returned invalid JSON: ${reason}`);
+    throw new Error(`Claude's answer isn't valid JSON: ${reason}`);
   }
-
-  if (!isRecord(envelope)) {
-    throw new Error("t3 thread start returned unexpected JSON (expected an object).");
-  }
-  if (!("output" in envelope) || envelope.output === undefined || envelope.output === null) {
-    throw new Error("t3 thread start did not include a structured 'output' field.");
-  }
-
-  let rawOutput: unknown = envelope.output;
-  if (typeof rawOutput === "string") {
-    try {
-      rawOutput = JSON.parse(rawOutput);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(`t3 thread start returned non-JSON 'output' text: ${reason}`);
-    }
-  }
-
-  return validateDiagnosis(rawOutput);
+  return validateDiagnosis(raw);
 }
 
 export function validateDiagnosis(raw: unknown): Diagnosis {

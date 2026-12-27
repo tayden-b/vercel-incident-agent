@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { DIAGNOSIS_SCHEMA, parseDiagnosisOutput, validateDiagnosis } from "./schema.ts";
+import { DIAGNOSIS_SCHEMA, parseDiagnosis, validateDiagnosis } from "./schema.ts";
 
 describe("DIAGNOSIS_SCHEMA", () => {
   test("requires all Diagnosis fields and disallows extra properties", () => {
@@ -22,24 +22,21 @@ describe("DIAGNOSIS_SCHEMA", () => {
   });
 });
 
-describe("parseDiagnosisOutput", () => {
+describe("parseDiagnosis", () => {
   test("parses a fixed diagnosis and strips null optional fields", () => {
     const stdout = JSON.stringify({
-      threadId: "thr_123",
-      output: {
-        cause: "Checkout reads an old setting name.",
-        evidence: [
-          { source: "logs", detail: "Error mentions missing PAYMENT_API_KEY." },
-          { source: "git", detail: "Checked payment service status; only checkout changed." },
-        ],
-        outcome: "fixed",
-        branch: "fix/shop-1",
-        changes: "Updated checkout to read the current setting name.",
-        forPerson: null,
-      },
+      cause: "Checkout reads an old setting name.",
+      evidence: [
+        { source: "logs", detail: "Error mentions missing PAYMENT_API_KEY." },
+        { source: "git", detail: "Checked payment service status; only checkout changed." },
+      ],
+      outcome: "fixed",
+      branch: "fix/shop-1",
+      changes: "Updated checkout to read the current setting name.",
+      forPerson: null,
     });
 
-    const diagnosis = parseDiagnosisOutput(stdout);
+    const diagnosis = parseDiagnosis(stdout);
     assert.deepEqual(diagnosis, {
       cause: "Checkout reads an old setting name.",
       evidence: [
@@ -53,20 +50,17 @@ describe("parseDiagnosisOutput", () => {
     assert.equal("forPerson" in diagnosis, false);
   });
 
-  test("parses a stringified output payload", () => {
+  test("parses a needs_person diagnosis", () => {
     const stdout = JSON.stringify({
-      threadId: "thr_456",
-      output: JSON.stringify({
-        cause: "The payment provider is returning 503.",
-        evidence: [{ source: "logs", detail: "Upstream 503 started without any deployment." }],
-        outcome: "needs_person",
-        branch: null,
-        changes: null,
-        forPerson: "Check the payment provider status page and wait for recovery.",
-      }),
+      cause: "The payment provider is returning 503.",
+      evidence: [{ source: "logs", detail: "Upstream 503 started without any deployment." }],
+      outcome: "needs_person",
+      branch: null,
+      changes: null,
+      forPerson: "Check the payment provider status page and wait for recovery.",
     });
 
-    const diagnosis = parseDiagnosisOutput(stdout);
+    const diagnosis = parseDiagnosis(stdout);
     assert.deepEqual(diagnosis, {
       cause: "The payment provider is returning 503.",
       evidence: [{ source: "logs", detail: "Upstream 503 started without any deployment." }],
@@ -77,28 +71,26 @@ describe("parseDiagnosisOutput", () => {
 
   test("parses not_a_problem without branch, changes, or forPerson", () => {
     const stdout = JSON.stringify({
-      output: {
-        cause: "A crawler requested a route that does not exist.",
-        evidence: [{ source: "logs", detail: "Single 404 from an external bot; health checks pass." }],
-        outcome: "not_a_problem",
-        branch: null,
-        changes: null,
-        forPerson: null,
-      },
+      cause: "A crawler requested a route that does not exist.",
+      evidence: [{ source: "logs", detail: "Single 404 from an external bot; health checks pass." }],
+      outcome: "not_a_problem",
+      branch: null,
+      changes: null,
+      forPerson: null,
     });
 
-    assert.deepEqual(parseDiagnosisOutput(stdout), {
+    assert.deepEqual(parseDiagnosis(stdout), {
       cause: "A crawler requested a route that does not exist.",
       evidence: [{ source: "logs", detail: "Single 404 from an external bot; health checks pass." }],
       outcome: "not_a_problem",
     });
   });
 
-  test("rejects empty, malformed, or missing output", () => {
-    assert.throws(() => parseDiagnosisOutput(""), /empty output/i);
-    assert.throws(() => parseDiagnosisOutput("{not json"), /invalid JSON/i);
-    assert.throws(() => parseDiagnosisOutput(JSON.stringify({ threadId: "thr_1" })), /structured 'output'/i);
-    assert.throws(() => parseDiagnosisOutput(JSON.stringify({ output: null })), /structured 'output'/i);
+  test("rejects empty, malformed, or incomplete answers", () => {
+    assert.throws(() => parseDiagnosis(""), /isn't valid JSON/);
+    assert.throws(() => parseDiagnosis("{not json"), /isn't valid JSON/);
+    assert.throws(() => parseDiagnosis("null"), /must be a JSON object/);
+    assert.throws(() => parseDiagnosis("{}"), /missing a plain-English 'cause'/);
   });
 });
 

@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { startGateway } from "./gateway.ts";
 import { inside, scratch } from "./sandbox.ts";
 import { CLAUDE_TOKEN, fromKeychain } from "../keychain.ts";
-import { RECEIPT } from "./setup.ts";
+import { PACKAGES, RECEIPT } from "./setup.ts";
 
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
@@ -31,6 +31,9 @@ async function main(): Promise<number> {
     && basename(parent).startsWith("incident-investigate-")
     && dirname(parent) === realpathSync(tmpdir());
 
+  const cache = join(parent, PACKAGES);
+  const packages = investigating && existsSync(cache) ? [cache] : [];
+
   const gateway = await startGateway(token);
   const { dir, env, remove } = scratch(gateway.url);
   try {
@@ -38,7 +41,7 @@ async function main(): Promise<number> {
     // copy, where nothing inside the sandbox can write.
     if (investigating) writeFileSync(join(parent, RECEIPT), "sandboxed\n", { flag: "a" });
     const [command, commandArgs] = inside(
-      { write: investigating ? [cwd, dir] : [dir], read: [dirname(claude)], proxyPort: gateway.port },
+      { write: investigating ? [cwd, dir, ...packages] : [dir], read: [dirname(claude)], proxyPort: gateway.port },
       claude,
       // No MCP servers: T3's own can start threads with no walls around them.
       [...withoutMcp(args), "--strict-mcp-config"],
@@ -49,6 +52,9 @@ async function main(): Promise<number> {
       env: {
         ...env,
         ...fromT3(),
+        // There's no internet, so npm shouldn't spend minutes trying.
+        npm_config_offline: "true",
+        ...(packages[0] && { npm_config_cache: packages[0] }),
         ANTHROPIC_BASE_URL: gateway.url,
         // Makes Claude act as signed in. The gateway swaps in the real one.
         CLAUDE_CODE_OAUTH_TOKEN: "kept-outside",
