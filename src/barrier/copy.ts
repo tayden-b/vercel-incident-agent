@@ -3,14 +3,13 @@
 // change the real one, and the copy has no remotes, settings or other branches.
 import { execFileSync } from "node:child_process";
 
-const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
-
 export function copyRepo(from: string, commit: string, to: string, branch: string): void {
   assertNoAnswers(from, commit);
-  const git = (...args: string[]) => execFileSync("git", [...NO_HOOKS, "-C", to, ...args], { stdio: "pipe" });
-  execFileSync("git", [...NO_HOOKS, "init", "-q", to], { stdio: "pipe" });
+  const git = (...args: string[]) => execFileSync("git", ["-C", to, ...args], { stdio: "pipe" });
+  execFileSync("git", ["init", "-q", "-b", branch, to], { stdio: "pipe" });
   git("fetch", "-q", "--no-tags", from, commit);
-  git("checkout", "-q", "-b", branch, commit);
+  // Not a checkout: that runs hooks, which could run a script from the commit.
+  git("reset", "-q", "--hard", commit);
 }
 
 // The sandbox can't hide what's in the copy's own history, so a repo holding the

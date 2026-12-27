@@ -87,28 +87,25 @@ export function previewedCommit(repoPath: string, branch: string): string {
 
 const previewedRef = (branch: string): string => `refs/incident-agent/previewed/${branch}`;
 
-// Merges the fix onto the remote's main branch in a throwaway worktree and
-// pushes the result. Whatever is in the local branch is neither sent nor touched.
+// Merges the fix onto the remote's main branch and pushes the result. Whatever is
+// in the local branch is neither sent nor touched.
+//
+// The push runs this computer's Git hooks, so a scanner that looks for secrets
+// still sees everything that's sent. Those hooks may also run scripts they find in
+// the files checked out (.husky, say), so the fix's files are never checked out here.
 // `branch` only names the commit in messages.
 export function mergeAndPush(repoPath: string, commit: string, branch: string, main: MainBranch): MergeResult {
   const { remote, remoteRef } = main;
   if (!remote || !remoteRef) throw new Error(`${repoPath} has no remote to push to.`);
 
   const alreadyMerged = isAncestor(repoPath, commit, main.ref);
-  const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "incident-merge-")));
+  const merged = alreadyMerged ? revParse(repoPath, main.ref) : merge(repoPath, main.ref, commit, branch, main.branch);
   try {
-    git(repoPath, ["worktree", "add", "--detach", tempDir, main.ref]);
-    if (!alreadyMerged) merge(tempDir, commit, branch, main.branch);
-    const merged = revParse(tempDir, "HEAD");
-    try {
-      gitOverNetwork(tempDir, ["push", remote, `HEAD:${remoteRef}`]);
-    } catch (error) {
-      throw new Error(`Could not push "${main.branch}" to "${remote}": ${gitErrorDetail(error)}`);
-    }
-    return { mainBranch: main.branch, commit: merged, alreadyMerged };
-  } finally {
-    removeWorktree(repoPath, tempDir);
+    gitOverNetwork(repoPath, ["push", remote, `${merged}:${remoteRef}`]);
+  } catch (error) {
+    throw new Error(`Could not push "${main.branch}" to "${remote}": ${gitErrorDetail(error)}`);
   }
+  return { mainBranch: main.branch, commit: merged, alreadyMerged };
 }
 
 // For a repo with no remote: merges the fix into the local main branch, so the
@@ -129,14 +126,11 @@ export function mergeIntoMain(repoPath: string, commit: string, branch: string, 
     );
   }
 
-  const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "incident-merge-")));
-  try {
-    git(repoPath, ["worktree", "add", tempDir, mainBranch]);
-    merge(tempDir, commit, branch, mainBranch);
-    return { mainBranch, commit: revParse(tempDir, "HEAD"), alreadyMerged: false };
-  } finally {
-    removeWorktree(repoPath, tempDir);
-  }
+  const before = revParse(repoPath, mainRef);
+  const merged = merge(repoPath, before, commit, branch, mainBranch);
+  // Only if nobody has moved it meanwhile.
+  git(repoPath, ["update-ref", "-m", `merge ${branch}`, mainRef, merged, before]);
+  return { mainBranch, commit: merged, alreadyMerged: false };
 }
 
 // Checks out a commit in a throwaway detached worktree and passes the app's
@@ -150,7 +144,7 @@ export async function withDetachedWorktree<T>(
   const commit = revParse(repoPath, `${ref}^{commit}`);
   const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "incident-vercel-")));
   try {
-    git(repoPath, ["worktree", "add", "--detach", tempDir, commit]);
+    checkOut(repoPath, commit, tempDir);
     const deployDir = resolveDeployDir(tempDir, root);
     return await fn(deployDir, commit);
   } finally {
@@ -181,12 +175,25 @@ export function resolveDeployDir(worktreeDir: string, root?: string): string {
   return realCandidate;
 }
 
-function merge(cwd: string, commit: string, branch: string, mainBranch: string): void {
+// Makes the merge commit without checking anything out, and returns it.
+function merge(repoPath: string, onto: string, commit: string, branch: string, mainBranch: string): string {
+  const base = revParse(repoPath, onto);
+  if (isAncestor(repoPath, base, commit)) return commit; // nothing to combine
   try {
-    git(cwd, ["merge", "--no-edit", "-m", `Merge branch '${branch}'`, commit]);
+    const tree = git(repoPath, ["merge-tree", "--write-tree", "--no-messages", base, commit]).trim();
+    return git(repoPath, ["commit-tree", tree, "-p", base, "-p", commit, "-m", `Merge branch '${branch}'`]).trim();
   } catch (error) {
-    throw new Error(`Could not merge "${branch}" into "${mainBranch}": ${gitErrorDetail(error)}`);
+    // It lists the files that clash.
+    const clash = (error as { status?: number }).status === 1;
+    throw new Error(`Could not merge "${branch}" into "${mainBranch}": ${clash ? "they change the same lines" : gitErrorDetail(error)}`);
   }
+}
+
+// Checks out a commit in a new worktree. `reset` runs no hooks, where a plain
+// checkout could run a script from the commit itself, outside the barrier.
+function checkOut(repoPath: string, commit: string, dir: string): void {
+  git(repoPath, ["worktree", "add", "--detach", "--no-checkout", dir, commit]);
+  git(dir, ["reset", "-q", "--hard"]);
 }
 
 function removeWorktree(repoPath: string, dir: string): void {
@@ -240,12 +247,8 @@ function tryGit(repoPath: string, args: string[]): string | undefined {
   }
 }
 
-// Hooks can run code from the branch being checked out, merged or pushed, and
-// this is outside the barrier. So none run.
-const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
-
 function git(repoPath: string, args: string[]): string {
-  return execFileSync("git", [...NO_HOOKS, "-C", repoPath, ...args], {
+  return execFileSync("git", ["-C", repoPath, ...args], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -253,7 +256,7 @@ function git(repoPath: string, args: string[]): string {
 
 // Never stops to ask for a password, and gives up rather than hanging.
 function gitOverNetwork(cwd: string, args: string[]): void {
-  execFileSync("git", [...NO_HOOKS, "-C", cwd, ...args], {
+  execFileSync("git", ["-C", cwd, ...args], {
     stdio: ["ignore", "pipe", "pipe"],
     timeout: NETWORK_TIMEOUT_MS,
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
