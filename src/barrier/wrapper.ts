@@ -10,7 +10,8 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startGateway } from "./gateway.ts";
 import { inside, scratch } from "./sandbox.ts";
-import { RECEIPT, TOKEN_FILE } from "./setup.ts";
+import { CLAUDE_TOKEN, fromKeychain } from "../keychain.ts";
+import { RECEIPT } from "./setup.ts";
 
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
@@ -18,10 +19,9 @@ async function main(): Promise<number> {
   // T3 asks which version this is. That runs nothing, so it needs no walls.
   if (args.length === 1 && ["--version", "-v"].includes(args[0]!)) return wait(spawn(claude, args, { stdio: "inherit" }));
 
-  const tokenFile = process.env.INCIDENT_CLAUDE_TOKEN_FILE ?? TOKEN_FILE;
-  if (!existsSync(tokenFile)) {
-    throw new Error(`No Claude token at ${tokenFile}. Run \`claude setup-token\` and save what it prints there.`);
-  }
+  // The tests use a file, so they never touch the real one.
+  const testToken = process.env.INCIDENT_CLAUDE_TOKEN_FILE;
+  const token = testToken ? readFileSync(testToken, "utf8").trim() : fromKeychain(CLAUDE_TOKEN);
 
   // The only folder Claude gets is an investigation's copy. Started anywhere
   // else (T3 checking on it, say), it gets none of your folders at all.
@@ -31,7 +31,7 @@ async function main(): Promise<number> {
     && basename(parent).startsWith("incident-investigate-")
     && dirname(parent) === realpathSync(tmpdir());
 
-  const gateway = await startGateway(readFileSync(tokenFile, "utf8").trim());
+  const gateway = await startGateway(token);
   const { dir, env, remove } = scratch(gateway.url);
   try {
     // Tells the investigator the walls were really there. It's next to the

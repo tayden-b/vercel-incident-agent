@@ -6,7 +6,7 @@ export type Config = {
   projects: Project[];
   phoneNumber?: string; // the one number that gets texts
   dryRun: boolean;      // when true, nothing on Vercel is changed
-  approvePage?: { url: string; bypassSecret: string }; // to approve from a phone
+  approvePage?: { url: string }; // to approve from a phone. Its secret is in the Keychain
 };
 
 export function readConfig(file = "incident.config.json"): Config {
@@ -50,10 +50,8 @@ export function parseConfig(raw: unknown): Config {
   let approvePage: Config["approvePage"];
   if (config.approvePage !== undefined) {
     const page = object(config.approvePage, "approvePage");
-    approvePage = {
-      url: text(page.url, "approvePage.url"),
-      bypassSecret: text(page.bypassSecret, "approvePage.bypassSecret"),
-    };
+    if (page.bypassSecret !== undefined) fail("approvePage.bypassSecret belongs in the Keychain now, so take it out (see approve-page/README.md)");
+    approvePage = { url: text(page.url, "approvePage.url") };
     // The secret is sent to this address, so it mustn't travel in the open.
     if (!/^https:\/\//.test(approvePage.url)) fail("approvePage.url must start with https://");
   }

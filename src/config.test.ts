@@ -19,3 +19,10 @@ test("bad settings are explained", () => {
   assert.throws(() => parseConfig({ projects: [{ ...good, pages: ["health"] }] }), /start with \//);
   assert.throws(() => parseConfig({ projects: [good, good] }), /same name/);
 });
+
+test("the approval page's secret isn't accepted in the settings file", () => {
+  const { projects } = readConfig(example);
+  const approvePage = { url: "https://page.example" };
+  assert.deepEqual(parseConfig({ projects, approvePage }).approvePage, approvePage);
+  assert.throws(() => parseConfig({ projects, approvePage: { ...approvePage, bypassSecret: "s" } }), /belongs in the Keychain/);
+});

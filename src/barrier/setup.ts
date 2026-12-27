@@ -7,7 +7,6 @@ import { assertBarrier } from "./sandbox.ts";
 
 export const PROVIDER = "claudeBarrier";   // the name of the provider in T3 Code
 export const WRAPPER = join(import.meta.dirname, "..", "..", "scripts", "claude-barrier");
-export const TOKEN_FILE = join(homedir(), ".config", "incident-agent", "claude-token");
 export const RECEIPT = "barrier-receipt";
 
 export type Barrier = {

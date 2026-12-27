@@ -5,6 +5,7 @@ import { writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { readConfig } from "../../src/config.ts";
+import { APPROVE_PAGE_BYPASS, fromKeychain } from "../../src/keychain.ts";
 import { Store } from "../../src/store.ts";
 import { toReplay, type Private } from "./replays.ts";
 
@@ -24,7 +25,7 @@ const known: Private[] = [
   { value: userInfo().username, instead: "[user]" },
   { value: config.phoneNumber ?? "", instead: "[phone]" },
   { value: config.approvePage?.url ?? "", instead: "[address]" },
-  { value: config.approvePage?.bypassSecret ?? "", instead: "[secret]" },
+  { value: config.approvePage ? fromKeychain(APPROVE_PAGE_BYPASS) : "", instead: "[secret]" },
 ];
 
 const store = new Store();

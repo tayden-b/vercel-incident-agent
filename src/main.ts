@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { runChecks } from "./checks.ts";
 import { readConfig } from "./config.ts";
+import { APPROVE_PAGE_BYPASS, fromKeychain } from "./keychain.ts";
 import { createInvestigator } from "./investigate/index.ts";
 import { tick, type Deps } from "./loop.ts";
 import { createPhone } from "./phone/index.ts";
@@ -26,6 +27,7 @@ export type Options = {
   parts?: Partial<Pick<Deps, "vercel" | "investigator" | "messenger" | "pages" | "watch" | "runChecks">>;
   run?: RunCommand;               // the `vercel` command
   fetch?: typeof globalThis.fetch;
+  secret?: (name: string) => string; // reads the Keychain
   sleep?: (ms: number) => Promise<void>;
 };
 
@@ -40,7 +42,11 @@ export async function start(options: Options = {}): Promise<void> {
     const store = new Store(dataDir);
     const deps = realParts(store);
     const phone = config.approvePage
-      && createPhone({ ...config.approvePage, store, dryRun: config.dryRun, log, fetch: options.fetch });
+      && createPhone({
+        ...config.approvePage,
+        bypassSecret: (options.secret ?? fromKeychain)(APPROVE_PAGE_BYPASS),
+        store, dryRun: config.dryRun, log, fetch: options.fetch,
+      });
     if (phone) {
       // Update the page before each text, so what it mentions is already there.
       const { messenger } = deps;

@@ -129,7 +129,7 @@ test("a second copy refuses to start", async (t) => {
 test("with an approval page, an answer given there ships the fix, and the text points to the page", async (t) => {
   const options = setUp(t, true);
   const settings = JSON.parse(readFileSync(options.configFile, "utf8"));
-  settings.approvePage = { url: "https://approve.example", bypassSecret: "s" };
+  settings.approvePage = { url: "https://approve.example" };
   writeFileSync(options.configFile, JSON.stringify(settings));
 
   // The page, played by a few lines: it approves whatever is waiting.
@@ -158,6 +158,7 @@ test("with an approval page, an answer given there ships the fix, and the text p
     ...options,
     run,
     fetch: page,
+    secret: () => "s",
     parts: {
       watch: (p, since) => watch.watch(p, since), messenger, investigator,
       runChecks: async () => ({ ok: true, detail: "" }),

@@ -41,10 +41,13 @@ Claude and a fix branch's checks both run code nobody has read, so both run insi
 
 Neither can read your Vercel login, keychain, SSH keys or other files, so neither can deploy or push. Your Claude token stays with the gateway, which also drops web search and anything else that would have Anthropic fetch a page. `src/barrier/barrier.test.ts` tries each of these from inside and fails if one gets through. It needs macOS; elsewhere, nothing untrusted runs at all.
 
+If this computer's Git hooks scan for secrets, they still check every push the agent makes. `src/vercel/hooks.test.ts` proves that, and that no script in a fix runs along with them.
+
 What it doesn't cover:
 
 - A preview runs the fix's code on Vercel, with whatever the project's preview settings allow. Don't give previews keys that can change production.
 - Checks can't open or call any local port, so tests that start a server will fail. The practice shop's don't start one.
+- Commits Claude makes inside aren't scanned by those hooks until the fix is pushed.
 - Checks that download from anywhere but the npm registry will fail.
 - A repo whose history holds the practice shop's answers isn't investigated or checked. Use `npm run copy-shop`.
 
@@ -52,7 +55,7 @@ What it doesn't cover:
 
 Once, on the Mac that runs the agent:
 
-1. Run `claude setup-token`, save what it prints to `~/.config/incident-agent/claude-token`, and `chmod 600` that file.
+1. Run `claude setup-token`. Then run `security add-generic-password -U -a incident-agent -s incident-agent.CLAUDE_TOKEN -w` and paste what it printed. That keeps it in the Keychain, not in a file.
 2. In T3 Code, add a Claude provider with the id `claudeBarrier`, and set its binary path to `scripts/claude-barrier` in this repo (the full path).
 
 Without both, no investigation starts.

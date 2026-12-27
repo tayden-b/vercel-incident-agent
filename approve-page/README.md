@@ -11,12 +11,17 @@ Run these from this folder.
 1. `vercel link`, and make a new project just for this page.
 2. In the project's settings, under **Deployment Protection**, turn on **Vercel Authentication** for **All Deployments**. "Standard Protection" leaves the main address open to anyone.
 3. Add **Upstash Redis** from the project's Storage tab. It sets `KV_REST_API_URL` and `KV_REST_API_TOKEN` itself. Add no other keys.
-4. Back under Deployment Protection, make a **Protection Bypass for Automation** secret. It's how the Mac gets past the login.
+4. Back under Deployment Protection, make a **Protection Bypass for Automation** secret. It's how the Mac gets past the login. Keep it in the Keychain; this asks for it, so it isn't left in your shell history:
+
+   ```sh
+   security add-generic-password -U -a incident-agent -s incident-agent.APPROVE_PAGE_BYPASS -w
+   ```
+
 5. `vercel deploy --prod`.
-6. Add the address and the secret to `incident.config.json`, then restart the agent:
+6. Add the address to `incident.config.json`, then restart the agent:
 
    ```json
-   "approvePage": { "url": "https://your-page.vercel.app", "bypassSecret": "..." }
+   "approvePage": { "url": "https://your-page.vercel.app" }
    ```
 
 Then open the address on your phone and sign in to Vercel.
