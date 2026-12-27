@@ -13,7 +13,7 @@ export type ShopLine = { at: string; message: string; path?: string };
 // One running version of the shop.
 export type Server = {
   url: string;
-  visit(path: string, init?: RequestInit): Promise<{ status: number }>;
+  visit(path: string, init?: RequestInit): Promise<{ status: number; ms: number }>; // ms: as we timed it
   errors(): ShopLine[];
 };
 
@@ -82,10 +82,12 @@ export const localShop: MakeShop = async (repo, paymentsUp) => {
             errors: () => [...errors],
             async visit(to, init) {
               path = to.split("?")[0];
+              const startedAt = performance.now();
               const response = await fetch(url + to, { ...init, signal: AbortSignal.timeout(30_000) });
               await response.arrayBuffer();
+              const ms = performance.now() - startedAt;
               await delay(5); // let what it logged arrive while we know which request it was
-              return { status: response.status };
+              return { status: response.status, ms };
             },
           },
         };

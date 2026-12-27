@@ -126,13 +126,17 @@ async function handle(
   });
   const seconds = Math.round((Date.now() - startedAt) / 1000);
 
-  // The first incident is the one the mistake caused.
+  // If it couldn't look at all, that's the scoring's fault, not a miss.
+  if (!store.lastChecked(project.name)) throw new Error("The loop couldn't check the shop.");
+  // The first incident is the one the mistake caused. None means it missed it,
+  // which counts against it like any other miss.
   const incident = store.list()[0];
-  if (!incident) throw new Error(`The loop didn't notice the ${mistake.name} mistake.`);
-  const { diagnosis, state } = incident;
+  const diagnosis = incident?.diagnosis;
+  const state = incident?.state ?? "not noticed";
 
   const readyToShip = state === "waiting_for_approval" && diagnosis?.outcome === "fixed";
-  const fixWorks = readyToShip && preview && mistake.cured ? await mistake.cured(preview) : undefined;
+  // A preview that stops answering hasn't been cured.
+  const fixWorks = readyToShip && preview && mistake.cured ? await mistake.cured(preview).catch(() => false) : undefined;
   const right = mistake.right === "fix" ? fixWorks === true : state === "needs_person" && diagnosis?.outcome === "needs_person";
 
   let diff: string | undefined;
@@ -149,7 +153,7 @@ async function handle(
     at: new Date(startedAt).toISOString(),
     cause: diagnosis?.cause ?? "",
     causeRight: diagnosis ? mistake.causeMatches(diagnosis.cause) : false,
-    readByPerson: false,
+    readByPerson: !diagnosis, // no cause, nothing to read
     outcome: diagnosis?.outcome ?? "none",
     endedAs: state,
     rolledBack,
@@ -157,11 +161,11 @@ async function handle(
     right,
     needlessRollback: rolledBack && !mistake.rollBack,
     seconds,
-    attempts: incident.attempts,
+    attempts: incident?.attempts ?? 0,
     forPerson: diagnosis?.forPerson,
     changes: diagnosis?.changes,
     diff,
-    timeline: incident.timeline.map((entry) => entry.text),
+    timeline: incident?.timeline.map((entry) => entry.text) ?? [],
   };
 }
 

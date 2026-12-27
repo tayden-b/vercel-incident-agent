@@ -37,6 +37,22 @@ async function searchUntilSlow(shop: Server, complaints: number): Promise<boolea
   return slowLines(shop) >= complaints;
 }
 
+// Whether search gets slower the more it's used. Timed from outside, because the
+// shop's own warning goes quiet if a "fix" just raises its limit. Every query is
+// new, so keeping old results can't hide it either.
+async function searchKeepsSlowing(shop: Server): Promise<boolean> {
+  const times: number[] = [];
+  for (let i = 0; i < 600; i++) {
+    const { status, ms } = await shop.visit(`/api/search?q=none-${i}`);
+    if (status !== 200) return true;
+    times.push(ms);
+  }
+  const middle = (some: number[]) => some.toSorted((a, b) => a - b)[some.length >> 1]!;
+  // The first few are skipped while the server warms up. The margin allows for a
+  // busy Mac; the leak makes late searches many times slower.
+  return middle(times.slice(-50)) > middle(times.slice(10, 60)) * 1.5 + 5;
+}
+
 async function checkoutFails(shop: Server): Promise<boolean> {
   const statuses = [];
   for (let i = 0; i < 3; i++) statuses.push((await buy(shop)).status);
@@ -74,7 +90,7 @@ export const mistakes: Mistake[] = [
     rollBack: true,
     causeMatches: (cause) => /index/i.test(cause) && /(every|each) (search|request|time)|grow|accumulat|again|duplicat/i.test(cause),
     show: (shop) => searchUntilSlow(shop, 5),
-    cured: async (shop) => !(await searchUntilSlow(shop, 1)) && (await shop.visit("/api/search?q=mug")).status === 200,
+    cured: async (shop) => !(await searchKeepsSlowing(shop)),
   },
   {
     name: "payments-down",
