@@ -18,6 +18,14 @@ On 26 December 2026 it looked after a small shop deployed on Vercel's free plan,
 
 Times start when it notices, and it looks every two minutes. "Finished" means a checked fix with a preview, waiting for approval, or a clear answer that there's nothing to fix. These are single runs, not an average.
 
+## Scoring
+
+`node scripts/score.ts` makes each practice mistake three times on this Mac and records the cause it found, what it did and how long it took. The real loop and the real investigator run, so it uses your Claude subscription. The shop runs locally: nothing is deployed and no texts are sent. Run `npm ci` first. `--runs` and `--only` change what's run, and `--rehearse` tries the scoring itself with a stand-in that already knows the answers.
+
+Results are saved in `data/score/`. Read each cause it gave, set `causeRight` and `readByPerson`, then print the table with `node scripts/score.ts --report <file>`. Only score once the investigator can't read `practice-app/ANSWERS.md`.
+
+The full scoring hasn't been run yet, so there are no averages here.
+
 ## How it works
 
 1. **Watch** each listed project for a failed deployment, new error logs or a page that doesn't load.
