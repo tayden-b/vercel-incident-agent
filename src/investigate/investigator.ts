@@ -9,7 +9,7 @@ import { closeSync, constants, mkdirSync, mkdtempSync, openSync, realpathSync, r
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { copyRepo } from "../barrier/copy.ts";
-import { barrier as realBarrier, PROVIDER, type Barrier } from "../barrier/setup.ts";
+import { barrier as realBarrier, type Barrier } from "../barrier/setup.ts";
 import { isSafeBranch } from "../rules.ts";
 import type { Diagnosis, Incident, Investigator, Project } from "../types.ts";
 import { fetchMain } from "../vercel/git.ts";
@@ -19,7 +19,6 @@ import { verifyFixBranch } from "./verify.ts";
 
 // Stop after 30 minutes: nothing else is watched meanwhile, and Vercel only keeps logs for an hour.
 export const DEFAULT_INVESTIGATE_TIMEOUT_MS = 30 * 60_000;
-export const DEFAULT_CLAUDE_PROVIDER = PROVIDER;
 export const DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-6";
 
 const T3_ADMIN_TIMEOUT_MS = 30_000;
@@ -45,7 +44,6 @@ export type InvestigatorOptions = {
   run?: RunT3Command;
   t3Command?: string;
   timeoutMs?: number;
-  provider?: string;
   model?: string;
   modelOptions?: string[];
   baseDir?: string;
@@ -152,15 +150,12 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
   const run = options.run ?? runT3Command;
   const t3Command = options.t3Command ?? "t3";
   const timeoutMs = options.timeoutMs ?? DEFAULT_INVESTIGATE_TIMEOUT_MS;
-  const provider = options.provider ?? DEFAULT_CLAUDE_PROVIDER;
   const model = options.model ?? DEFAULT_CLAUDE_MODEL;
   const barrier = options.barrier ?? realBarrier;
 
-  if (!provider.trim()) throw new Error("Investigator option 'provider' must be non-empty.");
   if (!model.trim()) throw new Error("Investigator option 'model' must be non-empty.");
 
-  const resolvedOptions: ResolvedOptions = {
-    provider: provider.trim(),
+  const settings: Omit<ResolvedOptions, "provider"> = {
     model: model.trim(),
     modelOptions: options.modelOptions ?? [],
     baseDir: options.baseDir,
@@ -177,7 +172,7 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
 
       // Start from what the site is deployed from, not from whatever is checked out.
       const baseCommit = git("rev-parse", "--verify", `${fetchMain(project.path).ref}^{commit}`).trim();
-      barrier.ready(resolvedOptions.provider, resolvedOptions.baseDir);
+      const resolvedOptions: ResolvedOptions = { ...settings, provider: barrier.ready(settings.baseDir) };
       const suggestedBranch = pickFixBranch(project.path, incident);
       // Resolve symlinks (e.g. /tmp -> /private/tmp on macOS) so T3 sees the exact same path everywhere.
       const folder = realpathSync(mkdtempSync(join(tmpdir(), "incident-investigate-")));

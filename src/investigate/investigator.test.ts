@@ -20,7 +20,6 @@ import type { Incident, Project } from "../types.ts";
 import {
   createInvestigator,
   DEFAULT_CLAUDE_MODEL,
-  DEFAULT_CLAUDE_PROVIDER,
   DEFAULT_INVESTIGATE_TIMEOUT_MS,
   EVIDENCE_FILENAME,
   runT3Command,
@@ -30,7 +29,7 @@ import {
 } from "./index.ts";
 
 // The real barrier is tried in src/barrier/barrier.test.ts.
-const noBarrier: Barrier = { ready: () => {}, held: () => {} };
+const noBarrier: Barrier = { ready: () => "behind-barrier", held: () => {} };
 
 const tempDirs: string[] = [];
 after(() => {
@@ -185,9 +184,8 @@ function createFakeT3(
 }
 
 describe("createInvestigator", () => {
-  test("defaults to a 30 minute timeout and Claude provider/model", () => {
+  test("defaults to a 30 minute timeout and a Claude model", () => {
     assert.equal(DEFAULT_INVESTIGATE_TIMEOUT_MS, 30 * 60_000);
-    assert.equal(DEFAULT_CLAUDE_PROVIDER, "claudeBarrier");
     assert.match(DEFAULT_CLAUDE_MODEL, /^claude-/);
   });
 
@@ -258,7 +256,7 @@ describe("createInvestigator", () => {
     const modelIdx = capturedStartArgs.indexOf("--model");
     assert.notEqual(providerIdx, -1);
     assert.notEqual(modelIdx, -1);
-    assert.equal(capturedStartArgs[providerIdx + 1], DEFAULT_CLAUDE_PROVIDER);
+    assert.equal(capturedStartArgs[providerIdx + 1], "behind-barrier");
     assert.equal(capturedStartArgs[modelIdx + 1], DEFAULT_CLAUDE_MODEL);
     assert.ok(capturedStartArgs.includes("--wait"));
     assert.ok(capturedStartArgs.includes("--json"));
@@ -826,7 +824,7 @@ describe("the barrier around an investigation", () => {
 
     let folder = "";
     const skipped: Barrier = {
-      ready: () => {},
+      ready: () => "behind-barrier",
       held: (dir) => {
         folder = dir;
         assert.equal(existsSync(join(dir, RECEIPT)), false);

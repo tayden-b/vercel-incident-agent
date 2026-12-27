@@ -56,7 +56,7 @@ What it doesn't cover:
 Once, on the Mac that runs the agent:
 
 1. Run `claude setup-token`. Then run `security add-generic-password -U -a incident-agent -s incident-agent.CLAUDE_TOKEN -w` and paste what it printed. That keeps it in the Keychain, not in a file.
-2. In T3 Code, add a Claude provider with the id `claudeBarrier`, and set its binary path to `scripts/claude-barrier` in this repo (the full path).
+2. In T3 Code, add a Claude provider (any name), and set its binary path to `scripts/claude-barrier` in this repo (the full path).
 
 Without both, no investigation starts.
 

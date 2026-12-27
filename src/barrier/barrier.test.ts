@@ -276,15 +276,19 @@ describe("the barrier", { skip: !mac && "it needs macOS" }, () => {
   test("an investigation isn't started unless T3 uses the wrapper, or trusted unless it did", () => {
     const home = temp("barrier-settings-");
     mkdirSync(join(home, "userdata"));
-    const settings = (binaryPath?: string) => writeFileSync(join(home, "userdata", "settings.json"),
-      JSON.stringify({ providerInstances: { claudeBarrier: { driver: "claudeAgent", config: { binaryPath } } } }));
+    const settings = (binaryPath?: string, enabled = true) => writeFileSync(join(home, "userdata", "settings.json"),
+      JSON.stringify({ providerInstances: {
+        claudeAgent: { driver: "claudeAgent" },
+        made_up_id: { driver: "claudeAgent", enabled, config: { binaryPath } },
+      } }));
 
-    assert.throws(() => barrier.ready("claudeBarrier", home), /barrier isn't set up/);
+    assert.throws(() => barrier.ready(home), /barrier isn't set up/);
     settings("/usr/bin/true");
-    assert.throws(() => barrier.ready("claudeBarrier", home), /barrier isn't set up/);
+    assert.throws(() => barrier.ready(home), /barrier isn't set up/);
+    settings(WRAPPER, false);
+    assert.throws(() => barrier.ready(home), /barrier isn't set up/);
     settings(WRAPPER);
-    assert.throws(() => barrier.ready("claudeAgent", home), /barrier isn't set up/);
-    barrier.ready("claudeBarrier", home);
+    assert.equal(barrier.ready(home), "made_up_id");
 
     assert.throws(() => barrier.held(home), /didn't start Claude behind the barrier/);
   });
