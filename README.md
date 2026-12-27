@@ -2,7 +2,7 @@
 
 An agent that looks after your own Vercel projects from an always-on Mac. When something breaks it works out why, fixes it on a preview link, texts you what happened, and ships the fix once you approve.
 
-**It works on a practice shop, and isn't ready for real projects yet.** The investigating session runs as your user, so nothing stops it from reaching your Vercel login. That barrier comes next. See [the plan](docs/PLAN.md).
+**It works on a practice shop.** [A barrier](#the-barrier) now keeps the investigating session away from your Vercel login, but it hasn't had a live run with T3 Code yet, so don't list a real project until it has. See [the plan](docs/PLAN.md).
 
 ## Tried for real
 
@@ -16,7 +16,7 @@ On 26 December 2026 it looked after a small shop deployed on Vercel's free plan,
 | The payment company went down | Changed no code, and said the payment service was down or its address was wrong. It also rolled back a recent release that wasn't to blame | 7 seconds | 30 seconds |
 | Our own fix didn't work (a bad one, planted) | Undid it and tried again with a fix that worked | 7 seconds | 1 minute |
 
-Times start when it notices, and it looks every two minutes. "Finished" means a checked fix with a preview, waiting for approval, or a clear answer that there's nothing to fix. These are single runs, not an average.
+These runs were before the barrier. Times start when it notices, and it looks every two minutes. "Finished" means a checked fix with a preview, waiting for approval, or a clear answer that there's nothing to fix. These are single runs, not an average.
 
 ## How it works
 
@@ -29,6 +29,33 @@ Times start when it notices, and it looks every two minutes. "Finished" means a 
 7. **Ship** after you approve, then watch for ten minutes.
 
 Rollbacks are automatic. Every code fix waits for you. It never changes environment variables, databases or billing.
+
+## The barrier
+
+Claude and a fix branch's checks both run code nobody has read, so both run inside a macOS sandbox. It's the system that says no, not the instructions Claude is given.
+
+| | Can read and change | Can reach |
+| --- | --- | --- |
+| The investigating session | A private copy of the deployed branch, and a throwaway home folder | The model, through a gateway on this Mac |
+| A fix branch's checks | The same kind of copy and home folder | The npm registry |
+
+Neither can read your Vercel login, keychain, SSH keys or other files, so neither can deploy or push. Your Claude token stays with the gateway, which also drops web search and anything else that would have Anthropic fetch a page. `src/barrier/barrier.test.ts` tries each of these from inside and fails if one gets through. It needs macOS; elsewhere, nothing untrusted runs at all.
+
+What it doesn't cover:
+
+- A preview runs the fix's code on Vercel, with whatever the project's preview settings allow. Don't give previews keys that can change production.
+- Checks can't open or call any local port, so tests that start a server will fail. The practice shop's don't start one.
+- Checks that download from anywhere but the npm registry will fail.
+- A repo whose history holds the practice shop's answers isn't investigated or checked. Use `npm run copy-shop`.
+
+### Set it up
+
+Once, on the Mac that runs the agent:
+
+1. Run `claude setup-token`, save what it prints to `~/.config/incident-agent/claude-token`, and `chmod 600` that file.
+2. In T3 Code, add a Claude provider with the id `claudeBarrier`, and set its binary path to `scripts/claude-barrier` in this repo (the full path).
+
+Without both, no investigation starts.
 
 ## Run it
 

@@ -1,12 +1,15 @@
-// The real Investigator. Creates a throwaway git worktree, writes the collected
-// evidence into it, registers it temporarily with T3 Code, runs Claude via
-// `t3 thread start` with a Diagnosis-shaped JSON Schema, verifies the resulting
-// branch before trusting it, and removes the temporary T3 project and worktree.
+// The real Investigator. Makes a throwaway copy of the repo, writes the
+// collected evidence into it, registers it temporarily with T3 Code, runs Claude
+// via `t3 thread start` with a Diagnosis-shaped JSON Schema, brings the fix
+// branch back, verifies it before trusting it, and removes the temporary T3
+// project and copy. Claude runs behind the barrier (see src/barrier/).
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { copyRepo } from "../barrier/copy.ts";
+import { barrier as realBarrier, PROVIDER, type Barrier } from "../barrier/setup.ts";
 import { isSafeBranch } from "../rules.ts";
 import type { Diagnosis, Incident, Investigator, Project } from "../types.ts";
 import { fetchMain } from "../vercel/git.ts";
@@ -16,7 +19,7 @@ import { verifyFixBranch } from "./verify.ts";
 
 // Stop after 30 minutes: nothing else is watched meanwhile, and Vercel only keeps logs for an hour.
 export const DEFAULT_INVESTIGATE_TIMEOUT_MS = 30 * 60_000;
-export const DEFAULT_CLAUDE_PROVIDER = "claudeAgent";
+export const DEFAULT_CLAUDE_PROVIDER = PROVIDER;
 export const DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-6";
 
 const T3_ADMIN_TIMEOUT_MS = 30_000;
@@ -47,6 +50,7 @@ export type InvestigatorOptions = {
   modelOptions?: string[];
   baseDir?: string;
   recentCommitLimit?: number;
+  barrier?: Barrier; // a stand-in for tests
 };
 
 // Runs the CLI command directly (no shell) in its own process group so a
@@ -150,6 +154,7 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
   const timeoutMs = options.timeoutMs ?? DEFAULT_INVESTIGATE_TIMEOUT_MS;
   const provider = options.provider ?? DEFAULT_CLAUDE_PROVIDER;
   const model = options.model ?? DEFAULT_CLAUDE_MODEL;
+  const barrier = options.barrier ?? realBarrier;
 
   if (!provider.trim()) throw new Error("Investigator option 'provider' must be non-empty.");
   if (!model.trim()) throw new Error("Investigator option 'model' must be non-empty.");
@@ -172,19 +177,23 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
 
       // Start from what the site is deployed from, not from whatever is checked out.
       const baseCommit = git("rev-parse", "--verify", `${fetchMain(project.path).ref}^{commit}`).trim();
+      barrier.ready(resolvedOptions.provider, resolvedOptions.baseDir);
       const suggestedBranch = pickFixBranch(project.path, incident);
       // Resolve symlinks (e.g. /tmp -> /private/tmp on macOS) so T3 sees the exact same path everywhere.
-      const worktreeDir = realpathSync(mkdtempSync(join(tmpdir(), "incident-investigate-")));
+      const folder = realpathSync(mkdtempSync(join(tmpdir(), "incident-investigate-")));
+      const worktreeDir = join(folder, "repo"); // the copy Claude works in
       const schemaDir = realpathSync(mkdtempSync(join(tmpdir(), "incident-schema-")));
 
-      let keepSuggestedBranch = false;
+      let fetchedBranch: string | undefined;
+      let keepBranch = false;
       let projectRegistered = false;
       let timedOut = false;
       let timeoutMessage = "";
       let cancelError: string | undefined;
 
       try {
-        git("worktree", "add", "-b", suggestedBranch, worktreeDir, baseCommit);
+        mkdirSync(worktreeDir);
+        copyRepo(project.path, baseCommit, worktreeDir, suggestedBranch);
 
         const recentCommits = collectRecentCommits(project.path, resolvedOptions.recentCommitLimit, baseCommit);
         const evidence = buildEvidence(project, incident, recentCommits);
@@ -193,7 +202,7 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
         const schemaFile = join(schemaDir, "diagnosis.schema.json");
         writeNewFileNoFollow(schemaFile, JSON.stringify(DIAGNOSIS_SCHEMA, null, 2));
 
-        // Register the throwaway worktree as a T3 project so `t3 thread start` can
+        // Register the throwaway copy as a T3 project so `t3 thread start` can
         // resolve it even though it lives outside the user's main checkout.
         const addResult = await run(t3Command, buildProjectAddArgs(incident, worktreeDir, resolvedOptions), {
           cwd: worktreeDir,
@@ -230,11 +239,13 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
           throw cliFailure("t3 thread start", result);
         }
 
+        barrier.held(folder);
         const diagnosis = parseDiagnosisOutput(result.stdout);
 
         if (diagnosis.outcome === "fixed") {
-          verifyFixBranch(project.path, baseCommit, diagnosis.branch!, EVIDENCE_FILENAME);
-          keepSuggestedBranch = diagnosis.branch === suggestedBranch;
+          fetchedBranch = fetchFix(project.path, worktreeDir, diagnosis.branch!);
+          verifyFixBranch(project.path, baseCommit, fetchedBranch, EVIDENCE_FILENAME);
+          keepBranch = true;
         }
 
         return diagnosis;
@@ -244,7 +255,7 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
         let projectRemoved = !projectRegistered;
         if (projectRegistered) {
           // Removing the temporary project with --force also stops and deletes its
-          // server-side thread so cleanup never removes a worktree under a live agent.
+          // server-side thread so cleanup never removes files under a live agent.
           try {
             const removeResult = await run(t3Command, buildProjectRemoveArgs(worktreeDir, resolvedOptions), {
               cwd: project.path,
@@ -262,27 +273,16 @@ export function createInvestigator(options: InvestigatorOptions = {}): Investiga
         }
 
         // If the investigation timed out and we could not remove the T3 project/thread,
-        // leave the worktree in place rather than deleting files under a still-running agent.
+        // leave the copy in place rather than deleting files under a still-running agent.
         if (timedOut && !projectRemoved) {
           throw new Error(
-            `${timeoutMessage} Could not cancel the T3 thread (${cancelError ?? "unknown error"}), so the worktree at ${worktreeDir} was left in place.`,
+            `${timeoutMessage} Could not cancel the T3 thread (${cancelError ?? "unknown error"}), so the copy at ${worktreeDir} was left in place.`,
           );
         }
 
-        try {
-          git("worktree", "remove", "--force", worktreeDir);
-        } catch {
-          // Worktree was never added or already removed.
-        }
-        rmSync(worktreeDir, { recursive: true, force: true });
+        rmSync(folder, { recursive: true, force: true });
 
-        if (!keepSuggestedBranch) {
-          try {
-            git("branch", "-D", suggestedBranch);
-          } catch {
-            // Branch was never created or already deleted.
-          }
-        }
+        if (fetchedBranch && !keepBranch) git("branch", "-D", fetchedBranch);
       }
     },
   };
@@ -297,6 +297,20 @@ type ResolvedOptions = {
   baseDir?: string;
   recentCommitLimit?: number;
 };
+
+// Brings Claude's branch from its copy into the real repo. Fetching from a repo
+// runs nothing in it, and an existing branch is never overwritten.
+function fetchFix(repoPath: string, copy: string, branch: string): string {
+  if (!isSafeBranch(branch)) throw new Error(`Refused fix branch "${branch}": not a safe fix branch name.`);
+  if (branchExists(repoPath, branch)) throw new Error(`Refused fix branch "${branch}": it already exists.`);
+  const ref = `refs/heads/${branch}`;
+  try {
+    execFileSync("git", ["-C", repoPath, "fetch", "-q", "--no-tags", copy, `${ref}:${ref}`], { stdio: "pipe" });
+  } catch {
+    throw new Error(`Fix branch "${branch}" does not exist.`);
+  }
+  return branch;
+}
 
 // Creates a new file exclusively without following symlinks so a tracked symlink
 // in the repo can never redirect writes outside the worktree.

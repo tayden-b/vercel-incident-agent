@@ -240,8 +240,12 @@ function tryGit(repoPath: string, args: string[]): string | undefined {
   }
 }
 
+// Hooks can run code from the branch being checked out, merged or pushed, and
+// this is outside the barrier. So none run.
+const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
+
 function git(repoPath: string, args: string[]): string {
-  return execFileSync("git", ["-C", repoPath, ...args], {
+  return execFileSync("git", [...NO_HOOKS, "-C", repoPath, ...args], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -249,7 +253,7 @@ function git(repoPath: string, args: string[]): string {
 
 // Never stops to ask for a password, and gives up rather than hanging.
 function gitOverNetwork(cwd: string, args: string[]): void {
-  execFileSync("git", ["-C", cwd, ...args], {
+  execFileSync("git", [...NO_HOOKS, "-C", cwd, ...args], {
     stdio: ["ignore", "pipe", "pipe"],
     timeout: NETWORK_TIMEOUT_MS,
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },

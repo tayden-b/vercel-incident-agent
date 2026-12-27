@@ -1,0 +1,5 @@
+#!/bin/sh
+# T3 Code runs this as its "claude" for investigations. See src/barrier/wrapper.ts.
+# T3 may have a short PATH, so look for node in the usual places too.
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+exec node "$(dirname "$0")/../src/barrier/wrapper.ts" "$@"
