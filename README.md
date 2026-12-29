@@ -2,7 +2,7 @@
 
 An agent that looks after your own Vercel projects from an always-on Mac. When something breaks it works out why, fixes it on a preview link, texts you what happened, and ships the fix once you approve.
 
-**It works on a practice shop.** [A barrier](#the-barrier) now keeps the investigating session away from your Vercel login, but it hasn't had a live run with T3 Code yet, so don't list a real project until it has. See [the plan](docs/PLAN.md).
+**So far it has only looked after a practice shop.** [A barrier](#the-barrier) keeps the investigating session away from your Vercel login. One incident has gone all the way through behind it, from the break to a shipped fix. See [the plan](docs/PLAN.md).
 
 ## Tried for real
 
@@ -17,6 +17,8 @@ On 26 December 2026 it looked after a small shop deployed on Vercel's free plan,
 | Our own fix didn't work (a bad one, planted) | Undid it and tried again with a fix that worked | 7 seconds | 1 minute |
 
 These runs were before the barrier. Times start when it notices, and it looks every two minutes. "Finished" means a checked fix with a preview, waiting for approval, or a clear answer that there's nothing to fix. These are single runs, not an average.
+
+That night it ran again behind the barrier, with the renamed setting. The first try failed: it rolled back, but the investigation failed twice, so it stopped and asked for a person. After four bugs were fixed, the second try rolled back in 8 seconds and had a checked fix with a preview in 72 seconds. The fix was approved from a phone the next morning, went live 25 seconds later, and nothing new went wrong while it was watched.
 
 ## Scoring
 
@@ -83,7 +85,7 @@ node scripts/install.ts      # keep it running in the background
 node scripts/uninstall.ts
 ```
 
-To approve from your phone, set up the [approval page](approve-page/README.md). It hasn't been deployed or tried for real yet. Without it, delete `approvePage` from your settings.
+To approve from your phone, set up the [approval page](approve-page/README.md). Without it, delete `approvePage` from your settings.
 
 To try it on something safe, deploy the [practice shop](practice-app/README.md).
 
