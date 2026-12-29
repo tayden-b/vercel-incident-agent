@@ -26,7 +26,21 @@ That night it ran again behind the barrier, with the renamed setting. The first 
 
 Results are saved in `data/score/`. Read each cause it gave, set `causeRight` and `readByPerson`, then print the table with `node scripts/score.ts --report <file>`. Only score once the investigator can't read `practice-app/ANSWERS.md`.
 
-The full scoring hasn't been run yet, so there are no averages here.
+Results from 29 December 2026, with claude-sonnet-5-6, three runs of each:
+
+| Mistake | Right result | Needless rollback | Middle time | Longest |
+| --- | --- | --- | --- | --- |
+| A release that doesn't build | 3 of 3 | 0 of 3 | 43s | 50s |
+| A renamed setting | 3 of 3 | 0 of 3 | 48s | 54s |
+| Search slows with every request | 3 of 3 | 0 of 3 | 1m 16s | 6m 22s |
+| The payment company is down | 3 of 3 | 0 of 3 | 29s | 33s |
+| The payment company goes down just after a harmless release | 3 of 3 | 3 of 3 | 28s | 33s |
+
+"Right result" means the fix cured the problem when tried, or it correctly left the problem to a person. Times leave out Vercel's deploys and the wait of up to two minutes before it looks.
+
+**What it gets wrong:** in the last case it rolled back a harmless release every time. The rollback happens before Claude investigates, and all it knows then is that errors started after a release. Each time, it went on to say the release's code wasn't the cause.
+
+The causes it gave aren't scored here yet. All 15 matched on keywords, and Claude read them and agreed, but a person hasn't read them. Fifteen runs on five known mistakes is a small test.
 
 ## How it works
 
